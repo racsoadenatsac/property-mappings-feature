@@ -1,0 +1,396 @@
+// This file creates an initial tenant, sso configuration, for local testing
+@tenantName = Test Client
+@client_id = 1a9e1c1e-7f5e-4e7e-8b0e-15e9c7f5e7e0
+@client_secret = 1a9e1c1e-7f5e-4e7e-8b0e-15e9c7f5e7e0
+@system_origin = http://localhost:8080
+
+### Create a tenant
+POST {{apiUrl}}/tenants
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "name": "{{tenantName}}",
+  "logo": "iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAYAAABV7bNHAAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAA3ZpVFh0WE1MOmNvbS5hZG9iZS54bXAAAAAAADw/eHBhY2tldCBiZWdpbj0i77u/IiBpZD0iVzVNME1wQ2VoaUh6cmVTek5UY3prYzlkIj8+IDx4OnhtcG1ldGEgeG1sbnM6eD0iYWRvYmU6bnM6bWV0YS8iIHg6eG1wdGs9IkFkb2JlIFhNUCBDb3JlIDUuNi1jMTQ1IDc5LjE2MzQ5OSwgMjAxOC8wOC8xMy0xNjo0MDoyMiAgICAgICAgIj4gPHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj4gPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wTU09Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9tbS8iIHhtbG5zOnN0UmVmPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvc1R5cGUvUmVzb3VyY2VSZWYjIiB4bWxuczp4bXA9Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC8iIHhtcE1NOk9yaWdpbmFsRG9jdW1lbnRJRD0ieG1wLmRpZDoxZDM4N2UyYS01OGM1LWQzNDUtOWRjZC1iOTA3NTJmYjllZTAiIHhtcE1NOkRvY3VtZW50SUQ9InhtcC5kaWQ6QkQzQ0U4QzNBQzZGMTFFOTkzMDZDRDJBNUVEM0I2OTciIHhtcE1NOkluc3RhbmNlSUQ9InhtcC5paWQ6QkQzQ0U4QzJBQzZGMTFFOTkzMDZDRDJBNUVEM0I2OTciIHhtcDpDcmVhdG9yVG9vbD0iQWRvYmUgUGhvdG9zaG9wIENDIDIwMTkgKFdpbmRvd3MpIj4gPHhtcE1NOkRlcml2ZWRGcm9tIHN0UmVmOmluc3RhbmNlSUQ9InhtcC5paWQ6MWQzODdlMmEtNThjNS1kMzQ1LTlkY2QtYjkwNzUyZmI5ZWUwIiBzdFJlZjpkb2N1bWVudElEPSJ4bXAuZGlkOjFkMzg3ZTJhLTU4YzUtZDM0NS05ZGNkLWI5MDc1MmZiOWVlMCIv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",
+  "sso_email_domains": [
+    "iqnox.com"
+  ],
+  "expires_on": "2025-08-24T14:15:22Z",
+  "state": "ACTIVE",
+  "auto_create_users": false
+}
+
+> {%
+    let tenantId = response.body.id;
+    client.global.set("tenantId", tenantId);
+
+    client.test("Create Tenant - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+
+    client.test("Create  Tenant - ID is present", function () {
+        client.assert(tenantId, "ID is not present in the response");
+    });
+%}
+
+#### Create a new SSO configuration of type OIDC for AWS Cognito IdP
+POST {{apiUrl}}/tenants/{{tenantId}}/sso
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+  "name": "IQNOX OIDC AWS Cognito Config",
+  "config": {
+    "client_id": "5c6d5m2b8rsknp4en0b1rgg12k",
+    "client_secret": "skrqvjs1ht5r5ov1njgct3s8ame54o9oklk5762ne1vm7cts4eq",
+    "auth_url": "https://auth.test-cognito.cummins.iqnox.services/oauth2/authorize",
+    "token_url": "https://auth.test-cognito.cummins.iqnox.services/oauth2/token",
+    "user_info_url": "https://auth.test-cognito.cummins.iqnox.services/oauth2/userInfo",
+    "scopes": [
+      "openid",
+      "profile",
+      "email"
+    ],
+    "claims": {
+      "email": "email",
+      "display_name": "name",
+      "sso_id": "sub"
+    },
+    "use_pkce": true,
+    "auth_style": 1
+  },
+  "type": "OIDC",
+  "state": "ACTIVE"
+}
+
+> {%
+    client.test("Create SSO OIDC - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+%}
+
+### Create a new SSO configuration of type SAML, with invalid entity_id
+POST {{apiUrl}}/tenants/{{tenantId}}/sso
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "name": "SAML Config 3",
+  "config": {
+    "entity_id": "non-uri-formatted-entity-id",
+    "claims": {
+      "email": "email",
+      "sso_id": "identifier",
+      "display_name": "displayName"
+    },
+    "idp_metadata": "",
+    "sp_certificate": "",
+    "sp_private_key": "",
+    "idp_metadata_url": "https://XXX.okta.com/app/XXX/sso/saml/metadata",
+    "redirect_binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
+    "idp_metadata_expires": null
+  },
+  "type": "SAML",
+  "state": "INACTIVE"
+}
+
+> {%
+    client.test("Create SSO SAML2.0", function () {
+        client.assert(response.status === 422, "Expected status 422, got " + response.status);
+    });
+%}
+
+### Create a new SSO configuration of type SAML, with valid entity_id, no certs
+POST {{apiUrl}}/tenants/{{tenantId}}/sso
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "name": "SAML Config 4",
+  "config": {
+    "entity_id": "",
+    "claims": {
+      "email": "email",
+      "sso_id": "identifier",
+      "display_name": "displayName"
+    },
+    "idp_metadata": "",
+    "sp_certificate": "",
+    "sp_private_key": "",
+    "idp_metadata_url": "https://XXX.okta.com/app/XXX/sso/saml/metadata",
+    "redirect_binding": "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect",
+    "idp_metadata_expires": null
+  },
+  "type": "SAML",
+  "state": "INACTIVE"
+}
+
+> {%
+    client.test("Create SSO SAML2.0", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+        client.assert(response.body.sp_certificate != "", "Expected sp_certificate to be present");
+    });
+%}
+
+
+### Get the created sso configuration
+GET {{apiUrl}}/tenants/{{tenantId}}/sso/SAML Config 4
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get SSO SAML2.0", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+        client.assert(response.body.sp_certificate != "", "Expected sp_certificate to be present");
+    });
+%}
+
+### Create a system
+POST {{apiUrl}}/systems
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+  "name": "My system",
+  "allowed_origins": [
+    "{{system_origin}}"
+  ],
+  "software": "CODEBEAMER",
+  "software_version": "x.x.x",
+  "config": {
+    "results_per_page": 20,
+    "search_score_threshold": 0.5,
+    "support_config": {
+      "behaviour": "EMBEDDED"
+    }
+  },
+  "credentials": {
+    "api_base_path": "http://localhost:8080/cb",
+    "username": "bond",
+    "password": "007"
+  }
+}
+
+> {%
+    let systemId = response.body.id;
+    client.global.set("systemId", systemId);
+
+    client.test("Create System - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+
+    client.test("Create  System - ID is present", function () {
+        client.assert(systemId, "ID is not present in the response");
+    });
+%}
+
+#### Test getting the system config
+GET {{apiUrl}}/systems/{{systemId}}/configuration
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Origin: {{system_origin}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Test token - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+### Test editing a system configuration
+
+PATCH {{apiUrl}}/systems/{{systemId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+Origin: http://localhost:8080
+
+{
+  "name": "after being updated",
+  "config": {
+    "support_config": {
+      "behaviour": "LINK",
+      "link": "https://example.com",
+      "text": "Support"
+    }
+  }
+}
+
+> {%
+    client.test("Test token - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    let system = response.body;
+    client.test("System name is updated", function () {
+        client.assert(system.name === "after being updated", "Expected name to be 'after being updated', got " + system.name);
+    });
+    client.test("Support config is updated", function () {
+        client.assert(system.config.support_config.behaviour === "LINK", "Expected behaviour to be 'LINK', got " + system.config.support_config.behaviour);
+        client.assert(system.config.support_config.link === "https://example.com", "Expected link to be 'https://example.com', got " + system.config.support_config.link);
+        client.assert(system.config.support_config.text === "Support", "Expected text to be 'Support', got " + system.config.support_config.text);
+    });
+
+%}
+
+### Test updating the credentials
+
+PATCH {{apiUrl}}/systems/{{systemId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+Origin: http://localhost:8080
+
+{
+  "credentials": {
+    "api_base_path": "http://localhost:8080/cb",
+    "username": "agent_bond",
+    "password": "009"
+  }
+}
+
+> {%
+    client.test("Test token - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    let system = response.body;
+    client.test("System credentials are updated", function () {
+        client.assert(system.credentials.api_base_path === "http://localhost:8080/cb", "Expected api_base_path to be 'http://localhost:8080/cb', got " + system.credentials.api_base_path);
+        client.assert(system.credentials.username === "agent_bond", "Expected username to be 'agent_bond', got " + system.credentials.username);
+        client.assert(system.credentials.password === "********", "Expected password to be '****', got " + system.credentials.password);
+    });
+%}
+
+
+#### Test entitlement
+POST {{apiUrl}}/sso/entitled
+Accept: application/json
+Content-Type: application/json
+Origin: {{system_origin}}
+
+{
+  "system_user_id": "2715501a-285a-4614-8602-ba7251357390",
+  "email_address": "test@iqnox.com"
+}
+
+> {%
+    client.test("User not entitled - Status Code is 403", function () {
+        client.assert(response.status === 403, "Expected status 403, got " + response.status);
+    });
+%}
+
+#### Create the user
+POST {{apiUrl}}/users
+Accept: application/json
+Content-Type: application/json
+Origin: {{system_origin}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Authorization: Bearer {{token}}
+
+{
+  "email": "test@iqnox.com",
+  "sso_id": "",
+  "display_name": "test",
+  "state": "ENABLED"
+}
+
+> {%
+    client.test("User was created", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+    client.test("User ID is present", function () {
+        client.global.set("userId", response.body.id);
+        client.assert(response.body.id, "User ID is not present in the response");
+    });
+%}
+
+#### Test entitlement after user exists, but not yet in the system user group
+POST {{apiUrl}}/sso/entitled
+Accept: application/json
+Content-Type: application/json
+Origin: {{system_origin}}
+
+{
+  "system_user_id": "test",
+  "email_address": "test@iqnox.com"
+}
+
+> {%
+    client.test("User not entitled - Status Code is 403", function () {
+        client.assert(response.status === 403, "Expected status 403, got " + response.status);
+    });
+%}
+
+#### Add the user to the system user group
+PATCH {{apiUrl}}/groups/{{systemId}}
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "member_ids": ["{{userId}}"]
+}
+
+> {%
+    client.test("Update Group - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Test entitlement after user exists and was added to the system group
+POST {{apiUrl}}/sso/entitled
+Accept: application/json
+Content-Type: application/json
+Origin: {{system_origin}}
+
+{
+  "system_user_id": "test",
+  "email_address": "test@iqnox.com"
+}
+
+> {%
+    client.test("User not entitled - Status Code is 204", function () {
+        client.assert(response.status === 204, "Expected status 204, got " + response.status);
+    });
+%}
+
+#### Test creating multiple users
+POST {{apiUrl}}/users/bulk
+Accept: application/json
+Content-Type: application/json
+Origin: {{system_origin}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Authorization: Bearer {{token}}
+
+{
+  "users": [
+    {
+      "email": "test@iqnox.com",
+      "display_name": "test",
+      "state": "ENABLED"
+    },
+    {
+      "email": "test+5@iqnox.com",
+      "display_name": "test",
+      "state": "ENABLED"
+    }
+  ]
+}
+
+> {%
+    client.test("Users partly created - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+    client.test("Number of success and fails", function () {
+        client.assert(response.body.success.length === 1, "Expected one item to be created, got " + response.body.success.length);
+        client.assert(response.body.failed.length === 1, "Expected one item to fail, got " + response.body.failed.length);
+    });
+%}

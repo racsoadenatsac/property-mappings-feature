@@ -1,0 +1,151 @@
+#### Initiate the sso login
+POST {{apiUrl}}/sso/auth
+Accept: application/json
+Content-Type: application/json
+Origin: http://localhost:8080
+
+{
+  "redirect_url": "http://localhost:8080/cb/"
+}
+
+> {%
+    client.log("Navigate to proceed: " + response.body.redirect_url);
+    client.global.set("vendable_jwt", response.body.temporary_jwt);
+
+    client.test("Initial auth - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Received a temporary jwt", function () {
+        client.assert(response.body.temporary_jwt != undefined, "Expected a temporary jwt, got " + response.body);
+    });
+%}
+
+<> 2024-09-13T021257.500.json
+
+#### Redeem token
+
+GET {{apiUrl}}/sso/vend
+Accept: application/json
+Content-Type: application/json
+Origin: http://localhost
+Authorization: Bearer {{vendable_jwt}}
+
+> {%
+    client.global.set("token", response.body.jwt);
+    client.test("Redeem - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Redeem - Got a token", function () {
+        client.assert(response.body.jwt != undefined, "Expected a jwt, got " + response.body);
+    });
+%}
+
+
+#### Test the JWT token
+GET {{apiUrl}}/systems
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Origin: http://localhost:8080
+
+> {%
+    client.test("Test token - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Call auth while being authenticated
+POST {{apiUrl}}/sso/auth
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Origin: https://dev-codebeamer.iqnox.tech/cb/
+
+
+{
+  "redirect_url": "https://dev-codebeamer.iqnox.tech/cb/"
+}
+
+> {%
+    client.test("Initial auth - Status Code is 204", function () {
+        client.assert(response.status === 204, "Expected status 204, got " + response.status);
+    });
+%}
+
+#### Logout with SLO should fail
+
+POST {{apiUrl}}/sso/logout?slo=true
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Origin: http://localhost:8080
+
+
+> {%
+    client.test("Logout - Status Code is 501", function () {
+        client.assert(response.status === 501, "Expected status 501, got " + response.status);
+    });
+%}
+
+
+#### Logout and stop the session
+
+POST {{apiUrl}}/sso/logout
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Origin: http://localhost:8080
+
+
+> {%
+    client.test("Logout - Status Code is 204", function () {
+        client.assert(response.status === 204, "Expected status 204, got " + response.status);
+    });
+%}
+
+#### Test the JWT token is not working anymore
+GET {{apiUrl}}/systems
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Origin: http://localhost:8080
+
+> {%
+    client.test("Test token - Status Code is 403", function () {
+        client.assert(response.status === 403, "Expected status 403, got " + response.status);
+    });
+%}
+
+#### Test that logout is now failing
+
+POST {{apiUrl}}/sso/logout
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Origin: http://localhost:8080
+
+
+> {%
+    client.test("Logout after logout - Status Code is 403", function () {
+        client.assert(response.status === 403, "Expected status 403, got " + response.status);
+    });
+%}
+
+#### Initiate the sso login for IQNECT frontend (multi-tenant discovery)
+POST {{apiUrl}}/sso/auth
+Accept: application/json
+Content-Type: application/json
+Origin: http://localhost:80
+
+{
+  "redirect_url": "http://localhost:80/cb/",
+  "email_address": "user@badwolf.org",
+  "tenant_id": "7572eef2-d816-48f9-9ca4-7dbb9767803c"
+}
+
+> {%
+    client.log("Tenant options returned: " + JSON.stringify(response.body.tenants));
+    client.test("Frontend auth - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}

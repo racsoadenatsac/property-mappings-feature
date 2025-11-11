@@ -1,0 +1,350 @@
+// This files tests that the permission management is working as expected
+// Ensures that permissions can be added to a system, updated and deleted
+#### Get the valid entity types
+GET {{apiUrl}}/permissions/valid-entity-types
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get valid entity types - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+        client.assert(response.body.data.map(t => t.name).includes("system"), "Expected entity types to include system, got " + response.body.data);
+    });
+%}
+
+#### Get a system that will be used from now on
+
+GET {{apiUrl}}/systems
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    let systemId = response.body.data[0].id;
+    client.global.set("systemId", systemId);
+
+    client.test("Get System - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+
+    client.test("Get System - ID is present", function () {
+        client.assert(systemId, "ID is not present in the response");
+    });
+%}
+
+#### Get the client credentials for this system, to validate if the current user has the correct permissions
+GET {{apiUrl}}/systems/{{systemId}}/integration-credentials
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get Integration Credentials - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+        let clientId = response.body.client_id;
+        let clientSecret = response.body.client_secret;
+
+        client.assert(clientId, "Client ID is not present in the response");
+        client.assert(clientSecret, "Client Secret is not present in the response");
+    });
+%}
+
+#### Get the client credentials, but using the old, deprecated endpoint
+// @no-redirect
+GET {{apiUrl}}/systems/{{systemId}}/integration_credentials
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get Integration Credentials - Status Code is 301", function () {
+        client.assert(response.status === 301, "Expected status 301, got " + response.status);
+    });
+%}
+
+
+#### Get the valid permissions for that system
+
+GET {{apiUrl}}/permissions/system/{{systemId}}/valid-actions
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get valid actions - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Ensure that there is not create action", function () {
+        client.assert(response.body.data.find(t => t.name == 'EntityCreate') == undefined, "Expected create to be undefined, got " + JSON.stringify( response.body.data));
+    });
+%}
+
+#### Get the valid permissions for that system collection
+
+GET {{apiUrl}}/permissions/system/*/valid-actions
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get valid actions - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Ensure that there is not create action", function () {
+        client.assert(response.body.data.find(t => t.name == 'EntityCreate'), "Expected create to be EntityCreate, got " + JSON.stringify(response.body.data));
+    });
+%}
+
+#### Get the valid permissions for that all collection
+
+GET {{apiUrl}}/permissions/system/all/valid-actions
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get valid actions - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Ensure that there is not create action", function () {
+        client.assert(response.body.data.find(t => t.name == 'EntityCreate'), "Expected create to be EntityCreate, got " + JSON.stringify( response.body.data));
+    });
+%}
+
+#### Get the current permissions for that system
+
+GET {{apiUrl}}/permissions/system/{{systemId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get the current permissions - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Get the current permissions for that system collection
+
+GET {{apiUrl}}/permissions/system/*
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get the current permissions - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Get the current permissions for that all collection
+
+GET {{apiUrl}}/permissions/*/*
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get the current permissions - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Get the current permissions for that all collection
+
+GET {{apiUrl}}/permissions/global/all/
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get the current permissions - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Get a user id that will be used from now on
+GET {{apiUrl}}/users
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    let userId = response.body.data[0].id;
+    client.global.set("userId", userId);
+
+    client.test("Get User - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+
+    client.test("Get User - ID is present", function () {
+        client.assert(userId, "ID is not present in the response");
+    });
+%}
+
+#### Add a permission to the system
+
+POST {{apiUrl}}/permissions/system/{{systemId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{
+  "user_id": "{{userId}}",
+  "action": "EntityUpdate",
+  "expires_on": "2024-12-05T10:02:40.234Z"
+}
+
+> {%
+    client.test("Add a permission - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+    // Save the permission id for later
+    let permissionId = response.body.id;
+    client.global.set("permissionId", permissionId);
+%}
+
+#### Add a permission to the system that already exists
+
+POST {{apiUrl}}/permissions/system/{{systemId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{
+  "user_id": "{{userId}}",
+  "action": "EntityUpdate",
+  "expires_on": "2024-12-05T10:02:40.234Z"
+}
+
+> {%
+    client.test("Add a permission - Status Code is 500", function () {
+        client.assert(response.status === 500, "Expected status 500, got " + response.status);
+        client.assert(response.body.errors[0].message.includes("record already exists"), "Expected message to be Permission already exists, got " + response.body.message);
+    });
+%}
+
+#### Validate that the permission was added
+
+GET {{apiUrl}}/permissions/system/{{systemId}}/{{permissionId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get the permission - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Update the permission
+
+PATCH {{apiUrl}}/permissions/system/{{systemId}}/{{permissionId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{
+  "expires_on": "2024-12-05T10:02:40.234Z"
+}
+
+#### Validate that the permission was updated
+
+GET {{apiUrl}}/permissions/system/{{systemId}}/{{permissionId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get the permission - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+        client.assert(new Date(response.body.expires_on).getTime() === new Date("2024-12-05T10:02:40.234Z").getTime(), "Expected expires_on to be 2024-12-05T10:02:40.234Z, got " + response.body.expires_on);
+    });
+%}
+
+#### Delete the permission
+DELETE {{apiUrl}}/permissions/system/{{systemId}}/{{permissionId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Delete the permission - Status Code is 204", function () {
+        client.assert(response.status === 204, "Expected status 204, got " + response.status);
+    });
+%}
+
+#### Validate that the permission was deleted
+GET {{apiUrl}}/permissions/system/{{systemId}}/{{permissionId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get the permission - Status Code is 404", function () {
+        client.assert(response.status === 404, "Expected status 404, got " + response.status);
+    });
+%}
+
+#### Get the permissions for the user
+GET {{apiUrl}}/users/{{userId}}/permissions
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get the permissions for the user - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Create a permission for the user
+
+POST {{apiUrl}}/permissions/system/{{systemId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+{
+  "user_id": "{{userId}}",
+  "action": "EntityUpdate",
+  "expires_on": "2024-12-05T10:02:40.234Z"
+}
+
+> {%
+    client.test("Add a permission - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+    // Save the permission id for later
+    let permissionId = response.body.id;
+    client.global.set("permissionId", permissionId);
+%}
+
+#### Get the permissions for the user, and validate that the permission was added
+GET {{apiUrl}}/users/{{userId}}/permissions
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get the permissions for the user - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Ensure that the permission was added", function () {
+        let permission = response.body.self.find(p => p.id === client.global.get("permissionId"));
+        client.assert(permission, "Expected permission to be present, got " + permission);
+    });
+%}
+
+#### Delete the permission
+DELETE {{apiUrl}}/permissions/system/{{systemId}}/{{permissionId}}
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Delete the permission - Status Code is 204", function () {
+        client.assert(response.status === 204, "Expected status 204, got " + response.status);
+    });
+%}

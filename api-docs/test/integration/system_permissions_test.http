@@ -1,0 +1,1007 @@
+// Effectively, on a system, attempts to test a user in that system group can run all
+// actions in internal/service/system_service.go:502
+
+// This tests creates a tenant that uses a "mock" OIDC sso provider at https://oidctest.wsweet.org/
+// See https://lemonldap-ng.org/documentation/2.0/testopenidconnect.html for details about the sso connection
+
+// This file creates an initial tenant, sso configuration, for local testing
+@tenantName = Test Client Permissions SSO
+@system1_origin = https://system.local:8080
+@system2_origin = https://system.local:63422
+
+### Create a tenant
+POST {{apiUrl}}/tenants
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "name": "{{tenantName}}",
+  "sso_email_domains": [
+    "badwolf.org"
+  ],
+  "expires_on": "2025-08-24T14:15:22Z",
+  "state": "ACTIVE",
+  "auto_create_users": true
+}
+
+> {%
+    let limitedTenantId = response.body.id;
+    client.global.set("limitedTenantId", limitedTenantId);
+
+    client.test("Create Tenant - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+
+    client.test("Create  Tenant - ID is present", function () {
+        client.assert(limitedTenantId, "ID is not present in the response");
+    });
+%}
+
+
+#### Create a new SSO configuration of type OIDC for AWS Cognito IdP
+POST {{apiUrl}}/tenants/{{limitedTenantId}}/sso
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{limitedTenantId}}
+
+{
+  "name": "Mock config",
+  "config": {
+    "client_id": "private",
+    "client_secret": "tardis",
+    "auth_url": "https://oidctest.wsweet.org/oauth2/authorize",
+    "token_url": "https://oidctest.wsweet.org/oauth2/token",
+    "user_info_url": "https://oidctest.wsweet.org/oauth2/userinfo",
+    "scopes": [
+      "openid",
+      "profile",
+      "email"
+    ],
+    "claims": {
+      "email": "email",
+      "display_name": "name",
+      "sso_id": "email"
+    },
+    "use_pkce": true,
+    "auth_style": 1
+  },
+  "type": "OIDC",
+  "state": "ACTIVE"
+}
+
+> {%
+    client.test("Create SSO OIDC - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+%}
+
+### Create a system that this user cannot access
+POST {{apiUrl}}/systems
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{limitedTenantId}}
+
+{
+  "name": "The other system",
+  "allowed_origins": [
+    "{{system2_origin}}"
+  ],
+  "software": "CODEBEAMER",
+  "software_version": "x.x.x",
+  "config": {
+    "results_per_page": 20,
+    "search_score_threshold": 0.5,
+    "support_config": {
+      "behaviour": "EMBEDDED"
+    }
+  },
+  "credentials": {
+    "api_base_path": "http://system.local:8080/cb",
+    "username": "bond",
+    "password": "007"
+  }
+}
+
+> {%
+    client.test("Create System - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+%}
+
+### Create a system
+POST {{apiUrl}}/systems
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{limitedTenantId}}
+
+{
+  "name": "My system",
+  "allowed_origins": [
+    "{{system1_origin}}"
+  ],
+  "software": "CODEBEAMER",
+  "software_version": "x.x.x",
+  "config": {
+    "results_per_page": 20,
+    "search_score_threshold": 0.5,
+    "support_config": {
+      "behaviour": "EMBEDDED"
+    }
+  },
+  "credentials": {
+    "api_base_path": "http://system.local:8080/cb",
+    "username": "bond",
+    "password": "007"
+  }
+}
+
+> {%
+    let limitedSystemId = response.body.id;
+    client.global.set("limitedSystemId", limitedSystemId);
+
+    client.test("Create System - Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+
+    client.test("Create  System - ID is present", function () {
+        client.assert(limitedSystemId, "ID is not present in the response");
+    });
+%}
+
+### Validate that a group was created for the system
+GET {{apiUrl}}/groups
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{limitedTenantId}}
+
+> {%
+    // Find that a group with the same id system as the system.
+    let limitedSystemId = client.global.get("limitedSystemId");
+
+    client.test("Get Groups - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+
+    client.test("Get Groups - ID is present", function () {
+        let groupId = response.body.data.find(group => group.id === limitedSystemId).id;
+        client.global.set("groupId", groupId);
+        client.assert(groupId, "ID is not present in the response");
+    });
+%}
+
+### Create a user
+POST {{apiUrl}}/users
+Accept: application/json
+Content-Type: application/json
+X-IQNECT-Tenant-ID: {{limitedTenantId}}
+Authorization: Bearer {{token}}
+
+{
+  "email": "dwho@badwolf.org",
+  "display_name": "Doctor Who",
+  "sso_id": "dwho@badwolf.org",
+  "state": "ENABLED"
+}
+
+> {%
+    client.test("User created- Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+    client.global.set('users_user_id', response.body.id);
+%}
+
+### Add the user to the system users group
+PATCH {{apiUrl}}/groups/{{groupId}}
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "member_ids": ["{{users_user_id}}"]
+}
+
+> {%
+    client.test("Update Group - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+### Login into the sso
+#### Initiate the headless SSO login process
+POST {{apiUrl}}/sso/auth
+Accept: application/json
+Content-Type: application/json
+Origin: {{system1_origin}}
+
+{
+  "redirect_url": "{{system1_origin}}"
+}
+
+> {%
+    client.log("Navigate to proceed: " + response.body.redirect_url);
+    client.global.set("idp_url", response.body.redirect_url);
+    client.global.set("vendable_jwt", response.body.temporary_jwt);
+
+    client.test("Initial auth - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Received a temporary jwt", function () {
+        client.assert(response.body.temporary_jwt != undefined, "Expected a temporary jwt, got " + response.body);
+    });
+%}
+
+#### Initiate a IdP session
+# from https://lemonldap-ng.org/documentation/latest/testopenidconnect.html
+# curl -X POST -d user=dwho -d password=dwho -H 'Accept: application/json' 'https://oidctest.wsweet.org/oauth2/'
+# @no-cookie-jar
+POST https://oidctest.wsweet.org/oauth2/
+Accept: application/json
+Content-Type: application/x-www-form-urlencoded
+
+user = dwho &
+password = dwho
+
+> {%
+    client.test("IdP session - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("IdP session - ID is present", function () {
+        client.assert(response.body.id != undefined, "ID is not present in the response");
+        client.global.set("idp_session", response.body.id);
+    });
+
+%}
+
+#### IdP session confirm
+# @no-cookie-jar
+# @no-redirect
+GET {{idp_url}}
+Cookie: llnglanguage=en; lemonldap={{idp_session}}
+
+> {%
+    // read the Location header
+    client.test("IdP session - Status Code is 302", function () {
+        client.assert(response.status === 302, "Expected status 302, got " + response.status);
+    });
+    client.test("IdP session - Location header is present", function () {
+        const location = response.headers.valueOf('location')
+        client.assert(location != undefined, "Location header is not present in the response");
+        client.global.set("idp_redirect_location", location);
+    });
+%}
+
+#### IdP session redirect
+# @no-cookie-jar
+# @no-redirect
+GET {{idp_redirect_location}}
+
+#### Redeem token
+
+GET {{apiUrl}}/sso/vend
+Accept: application/json
+Content-Type: application/json
+Origin: {{system1_origin}}
+Authorization: Bearer {{vendable_jwt}}
+
+> {%
+    client.global.set("user_token", response.body.jwt);
+    client.test("Redeem - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Redeem - Got a token", function () {
+        client.assert(response.body.jwt != undefined, "Expected a jwt, got " + response.body);
+    });
+%}
+
+### Fetch current user details via /users/me
+GET {{apiUrl}}/users/me
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+> {%
+    const createdUserId = client.global.get('users_user_id');
+    client.test("Get current user - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Get current user - ID matches created user", function () {
+        client.assert(response.body.id === createdUserId, "Expected id " + createdUserId + ", got " + response.body.id);
+    });
+%}
+
+### Fetch current user settings
+GET {{apiUrl}}/users/me/settings
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+> {%
+    client.test("Get current user settings - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Get current user settings - Analysis dashboard present", function () {
+        client.assert(response.body.analysis_dashboard !== undefined, "Expected analysis_dashboard section in settings");
+    });
+%}
+
+### Update current user settings
+PATCH {{apiUrl}}/users/me/settings
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+{
+  "analysis_dashboard": {
+    "resource_view": "COMPACT"
+  },
+  "custom_preferences": {
+    "theme": "dark"
+  }
+}
+
+> {%
+    client.test("Patch current user settings - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Patch current user settings - Custom preference applied", function () {
+        client.assert(response.body.custom_preferences.theme === "dark", "Expected theme to be 'dark'");
+        client.assert(response.body.analysis_dashboard.resource_view === "COMPACT", "Expected resource_view to be 'COMPACT'");
+    });
+%}
+
+### Confirm updated user settings
+GET {{apiUrl}}/users/me/settings
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+> {%
+    client.test("Confirm current user settings - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Confirm current user settings - Values persisted", function () {
+        client.assert(response.body.analysis_dashboard.resource_view === "COMPACT", "Expected resource_view to be 'COMPACT'");
+        client.assert(response.body.custom_preferences.theme === "dark", "Expected theme to remain 'dark'");
+    });
+%}
+
+### Verify /users/me/can-perform-action
+POST {{apiUrl}}/users/me/can-perform-action
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+{
+  "action": "SystemAIRefactor",
+  "entity": {
+    "id": "{{limitedSystemId}}",
+    "type": "system",
+    "tenant_id": "{{limitedTenantId}}"
+  }
+}
+
+> {%
+    client.test("User can execute action", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+        client.assert(response.body.allow == true, "Expected allow to be true, got " + JSON.stringify(response.body));
+    });
+%}
+
+### Verify that we can not test on another user
+POST {{apiUrl}}/users/1a9e1c1e-571e-4c5e-9c57-15e75157e5e7/can-perform-action
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+{
+  "action": "SystemAIRefactor",
+  "entity": {
+    "id": "{{limitedSystemId}}",
+    "type": "system",
+    "tenant_id": "{{limitedTenantId}}"
+  }
+}
+
+> {%
+    client.test("User cannot execute action", function () {
+        client.assert(response.status === 403, "Expected status 403, got " + response.status);
+    });
+%}
+
+### Now test that this user can access the system
+GET {{apiUrl}}/systems/{{limitedSystemId}}
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+> {%
+    client.test("Test token - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Test token - ID is present", function () {
+        client.assert(response.body.id != undefined, "ID is not present in the response");
+    });
+    client.test("Test token - ID is the same as the limitedSystemId", function () {
+        client.assert(response.body.id === client.global.get('limitedSystemId'), "ID is not the same as the limitedSystemId");
+    });
+%}
+
+### Now verify that the user cannot delete the system
+DELETE {{apiUrl}}/systems/{{limitedSystemId}}
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+> {%
+    client.test("Delete system - Status Code is 403", function () {
+        client.assert(response.status === 403, "Expected status 403, got " + response.status);
+    });
+%}
+
+### Also verify that they cannot update the tenant
+PATCH {{apiUrl}}/tenants/{{limitedTenantId}}
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+{
+  "name": "Test"
+}
+
+> {%
+    client.test("update tenant - Status Code is 403", function () {
+        client.assert(response.status === 403, "Expected status 403, got " + response.status);
+    });
+%}
+
+### Test that the user has the permission to execute a refactoring on this system
+POST {{apiUrl}}/permissions/can-perform-action
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+
+{
+  "action": "SystemAIRefactor",
+  "entity": {
+    "id": "{{limitedSystemId}}",
+    "type": "system",
+    "tenant_id": "{{limitedTenantId}}"
+  }
+}
+
+> {%
+    client.test("Result", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+        client.assert(response.body.allow == true, "Expected allow to be true, got " + JSON.stringify(response.body));
+    });
+%}
+
+### Now begin testing that they can execute all actions on the system
+#### Normal analyze
+POST {{apiUrl}}/ai/analyze
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "system_id": "{{limitedSystemId}}",
+  "resource": {
+    "id": "REQ-001",
+    "text": "Version 1: The system shall allow users to log in using their email address and password. Passwords must be stored securely using SHA-256 hashing with a unique salt per user.",
+    "title": "User Authentication Requirement",
+    "modified_on": "2024-01-01T12:00:00Z",
+    "resource_shape": {
+      "id": "PR1_oslc_rm:Requirement",
+      "project_id": "PRJ-1001",
+      "name": "Requirement",
+      "type": "PR1_oslc_rm:Requirement"
+    }
+  },
+  "context": []
+}
+
+> {%
+    client.test("Analyze resource - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Normal cached analyis
+POST {{apiUrl}}/ai/cached-analysis
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "system_id": "{{limitedSystemId}}",
+  "resource": {
+    "id": "REQ-001",
+    "text": "Version 1: The system shall allow users to log in using their email address and password. Passwords must be stored securely using SHA-256 hashing with a unique salt per user.",
+    "title": "User Authentication Requirement",
+    "modified_on": "2024-01-01T12:00:00Z",
+    "resource_shape": {
+      "id": "PR1_oslc_rm:Requirement",
+      "project_id": "PRJ-1001",
+      "name": "Requirement",
+      "type": "PR1_oslc_rm:Requirement"
+    }
+  },
+  "context": []
+}
+
+> {%
+    client.test("Analyze resource - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+#### Resource metrics
+POST {{apiUrl}}/ai/resource-metrics
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+    "resources": [
+        {
+            "system_id": "{{limitedSystemId}}",
+            "system_resource_id": "REQ-001"
+        }
+    ]
+}
+
+> {%
+    client.test("Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+
+    client.test("Score for REQ-001", function () {
+        const metrics = response.body.data.find(resource => resource.system_resource_id === "REQ-001").metrics;
+        const qualityMetric = metrics.find(metric => metric.type === "QUALITY");
+        client.assert(qualityMetric.value <= 5, "Expected score under 5 " + qualityMetric.value);
+        const coverageMetric = metrics.find(metric => metric.type === "COVERAGE");
+        client.assert(coverageMetric.value <= 5, "Expected score under 5 " + coverageMetric.value);
+    });
+%}
+
+#### Semantic search, first indexing some data
+POST {{apiUrl}}/ai/index
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "resources":[{
+    "context": [],
+      "action": "CREATED",
+      "resource_shape": {
+        "id": "15131",
+        "name": "System Requirements",
+        "type": "System Requirements",
+        "project_id": "10"
+      },
+      "text": "<table border='1' class='wikitable' style=\"border-width:initial;border-style:none;width:100%;margin-right:calc(0%);\" > <tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-width:1pt;border-style:solid;border-color:windowtext;width:17.9101%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\" rowspan='2'><span style=\"color:black;\"><b>Name</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:1pt solid windowtext;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\" rowspan='2'><span style=\"color:black;\"><b>Applicability</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:1pt solid windowtext;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1159%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\" colspan='2'><span style=\"color:black;\"><b>Sub-function</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:1pt solid windowtext;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\" rowspan='2'><span style=\"color:black;\"><b>Security Level</b></span><b><br /></b><span style=\"color:black;\"><b>[(requestSeed + 1) / 2]</b></span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\"><span style=\"color:black;\"><b>requestSeed</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\"><span style=\"color:black;\"><b>sendKey</b></span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.8pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>ALPHA</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.8pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.8pt;text-align:center\"><span style=\"color:black;\">11</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.8pt;text-align:center\"><span style=\"color:black;\">12</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.8pt;text-align:center\"><span style=\"color:black;\">L06</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">01</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">02</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L01</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.8pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>BRAVO</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.8pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.8pt;text-align:center\"><span style=\"color:black;\">13</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.8pt;text-align:center\"><span style=\"color:black;\">14</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.8pt;text-align:center\"><span style=\"color:black;\">L07</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">03</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">04</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L02</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.8pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>CHARLIE</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.8pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.8pt;text-align:center\"><span style=\"color:black;\">15</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.8pt;text-align:center\"><span style=\"color:black;\">16</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.8pt;text-align:center\"><span style=\"color:black;\">L08</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">05</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">06</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L03</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.8pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>DELTA</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.8pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.8pt;text-align:center\"><span style=\"color:black;\">17</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.8pt;text-align:center\"><span style=\"color:black;\">18</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.8pt;text-align:center\"><span style=\"color:black;\">L09</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">07</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">08</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L04</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.3pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>ECHO</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">19</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">20</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L10</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:18.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:18.3pt;text-align:center\"><span style=\"color:black;\">n/a</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:18.3pt;text-align:center\"><span style=\"color:black;\">n/a</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:18.3pt;text-align:center\"><span style=\"color:black;\">n/a</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:768.65pt;height:33.05pt;background-color:rgb(239, 239, 239)\" colspan='5'><span style=\"color:black;\">- The 'requestSeed' sub-function parameter value shall always be an odd number and the corresponding ‘sendKey' subfunction parameter value for the same security level shall equal the 'requestSeed' sub-function parameter value plus one.</span><br /><span style=\"color:black;\">- The Security Levels ALPHA, CHARLIE and DELTA are related to the customer and should be redefined based on the customer requirements (i.e. different algorithm and keys). Their definition is for a good practice purpose and their use by the platform team is not mandatory.</span><br /></td></tr></table>",
+      "title": "Regulatory and Quality",
+      "modified_on": "2024-10-31T14:31:30.000Z",
+      "id": "1535"}
+    ],
+  "tenant_id": "{{limitedTenantId}}",
+  "system_id": "{{limitedSystemId}}",
+  "software":"CODEBEAMER",
+  "software_version":"2.1.0"
+}
+
+> {%
+    client.test("Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+%}
+
+#### Semantic search, indexing some data from system2
+POST {{apiUrl}}/ai/index
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system2_origin}}
+Accept: application/json
+
+{
+  "resources":[{
+    "context": [],
+      "action": "CREATED",
+      "resource_shape": {
+        "id": "15131",
+        "name": "System Requirements",
+        "type": "System Requirements",
+        "project_id": "10"
+      },
+      "text": "<table border='1' class='wikitable' style=\"border-width:initial;border-style:none;width:100%;margin-right:calc(0%);\" > <tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-width:1pt;border-style:solid;border-color:windowtext;width:17.9101%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\" rowspan='2'><span style=\"color:black;\"><b>Name</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:1pt solid windowtext;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\" rowspan='2'><span style=\"color:black;\"><b>Applicability</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:1pt solid windowtext;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1159%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\" colspan='2'><span style=\"color:black;\"><b>Sub-function</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:1pt solid windowtext;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\" rowspan='2'><span style=\"color:black;\"><b>Security Level</b></span><b><br /></b><span style=\"color:black;\"><b>[(requestSeed + 1) / 2]</b></span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\"><span style=\"color:black;\"><b>requestSeed</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:15.55pt;background-color:rgb(235, 245, 251);text-align:center\"><span style=\"color:black;\"><b>sendKey</b></span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.8pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>ALPHA</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.8pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.8pt;text-align:center\"><span style=\"color:black;\">11</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.8pt;text-align:center\"><span style=\"color:black;\">12</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.8pt;text-align:center\"><span style=\"color:black;\">L06</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">01</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">02</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L01</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.8pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>BRAVO</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.8pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.8pt;text-align:center\"><span style=\"color:black;\">13</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.8pt;text-align:center\"><span style=\"color:black;\">14</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.8pt;text-align:center\"><span style=\"color:black;\">L07</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">03</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">04</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L02</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.8pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>CHARLIE</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.8pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.8pt;text-align:center\"><span style=\"color:black;\">15</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.8pt;text-align:center\"><span style=\"color:black;\">16</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.8pt;text-align:center\"><span style=\"color:black;\">L08</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">05</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">06</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L03</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.8pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>DELTA</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.8pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.8pt;text-align:center\"><span style=\"color:black;\">17</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.8pt;text-align:center\"><span style=\"color:black;\">18</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.8pt;text-align:center\"><span style=\"color:black;\">L09</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">07</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">08</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L04</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:17.9101%;height:19.3pt;text-align:center\" rowspan='2'><span style=\"color:black;\"><b>ECHO</b></span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:19.3pt;text-align:center\"><span style=\"color:black;\">Application</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:19.3pt;text-align:center\"><span style=\"color:black;\">19</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:19.3pt;text-align:center\"><span style=\"color:black;\">20</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:19.3pt;text-align:center\"><span style=\"color:black;\">L10</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:20.6799%;height:18.3pt;text-align:center\"><span style=\"color:black;\">Bootloader</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.3308%;height:18.3pt;text-align:center\"><span style=\"color:black;\">n/a</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:19.1082%;height:18.3pt;text-align:center\"><span style=\"color:black;\">n/a</span><br /></td><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:none;width:42.1524%;height:18.3pt;text-align:center\"><span style=\"color:black;\">n/a</span><br /></td></tr><tr><td style=\"padding:0in 5.4pt;vertical-align:middle; border-top:none;border-right:1pt solid windowtext;border-bottom:1pt solid windowtext;border-left:1pt solid windowtext;width:768.65pt;height:33.05pt;background-color:rgb(239, 239, 239)\" colspan='5'><span style=\"color:black;\">- The 'requestSeed' sub-function parameter value shall always be an odd number and the corresponding ‘sendKey' subfunction parameter value for the same security level shall equal the 'requestSeed' sub-function parameter value plus one.</span><br /><span style=\"color:black;\">- The Security Levels ALPHA, CHARLIE and DELTA are related to the customer and should be redefined based on the customer requirements (i.e. different algorithm and keys). Their definition is for a good practice purpose and their use by the platform team is not mandatory.</span><br /></td></tr></table>",
+      "title": "Regulatory and Quality",
+      "modified_on": "2024-10-31T14:31:30.000Z",
+      "id": "1535"}
+    ],
+  "tenant_id": "{{limitedTenantId}}",
+  "system_id": "{{limitedSystemId}}",
+  "software":"CODEBEAMER",
+  "software_version":"2.1.0"
+}
+
+> {%
+    client.test("Status Code is 201", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+    });
+    // From https://youtrack.jetbrains.com/issue/IJPL-66297/Http-Client-Implement-wait-forx-seconds-function-sleep#focus=Comments-27-8459214.0-0
+    // This seems to be a way to actually wait in both httpyac and intellj rest client
+    const seconds = 10
+    const now = new Date().getTime()
+    const waitUntil = now + seconds * 1000
+    while (new Date().getTime() < waitUntil) {
+        // tic or maybe tac?!
+    }
+%}
+
+#### Test semantic search, no filter, limited user
+POST {{apiUrl}}/ai/semantic-search
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "text": "request seed security level"
+}
+
+> {%
+    client.test("Test semantic search - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Test semantic search - Validate response body contains data", function () {
+        client.assert(response.body.data && response.body.data.length > 0, "Expected response body to contain data, got " + JSON.stringify(response.body));
+    });
+    client.test("Test semantic search - Validate system_resource_id", function () {
+        client.assert(response.body.data[0].system_resource_id === "1535", "Expected system_resource_id 1535, got " + response.body.data[0].system_resource_id + " from: " + JSON.stringify(response.body));
+    });
+    client.test("Test semantic search - Validate system_id", function () {
+        // check that all results are from our limited system
+        const allResultsFromLimitedSystem = response.body.data.every(result => result.system_id === client.global.get("limitedSystemId"));
+        client.assert(allResultsFromLimitedSystem, "Expected all results to be from limited system, got " + JSON.stringify(response.body));
+    });
+%}
+
+
+#### Test Semantic Search, with filter, unlimited user
+POST {{apiUrl}}/ai/semantic-search
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Origin: {{system1_origin}}
+Accept: application/json
+X-IQNECT-Tenant-ID: {{limitedTenantId}}
+
+
+{
+  "filters": {
+    "type": "AND",
+    "conditions": [
+      {
+        "field": "system_project_id",
+        "type": "EQ",
+        "value": "10"
+      }
+    ]
+  },
+  "text": "request seed security level"
+}
+
+> {%
+    // When executing a semantic search with a filter but no system_id, in a tenant that you are not part of
+    // This is expected to fail
+    client.test("Test semantic search - Status Code is 400", function () {
+        client.assert(response.status === 400, "Expected status 400, got " + response.status);
+    });
+%}
+
+#### Test Semantic Search, with filter, unlimited user, cross-origin system search
+POST {{apiUrl}}/ai/semantic-search
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Origin: {{system2_origin}}
+Accept: application/json
+X-IQNECT-Tenant-ID: {{limitedTenantId}}
+
+{
+  "filters": {
+    "type": "AND",
+    "conditions": [
+      {
+        "field": "system_project_id",
+        "type": "EQ",
+        "value": "10"
+      },
+      {
+        "field": "system_id",
+        "type": "IN",
+        "value": ["{{limitedSystemId}}", "55315067-5caa-4e56-b825-51d8cba1a017"]
+      }
+    ]
+  },
+  "text": "request seed security level"
+}
+
+> {%
+    client.test("Test semantic search - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Test semantic search - Validate system_id ", function () {
+        // check that all results are from our limited system
+        const allResultsFromLimitedSystem = response.body.data.every(result => result.system_id === client.global.get("limitedSystemId"));
+        client.assert(allResultsFromLimitedSystem, "Expected all results to be from limited system, got " + JSON.stringify(response.body));
+    });
+%}
+
+#### Test refactoring: Autocomplete
+POST {{apiUrl}}/ai/refactor
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "362933",
+      "name": "testsfdsfdsfs",
+      "type": "testsfdsfdsfs",
+      "project_id": "10"
+    },
+    "text": "Compile software configuration management plan",
+    "fieldValues": {}
+  },
+  "system_id": "{{limitedSystemId}}",
+  "type": "AUTOCOMPLETE",
+  "context": [
+  ]
+}
+
+> {%
+    client.test("Test refactoring - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+
+#### Test refactoring: Fix grammar
+POST {{apiUrl}}/ai/refactor
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "362933",
+      "name": "testsfdsfdsfs",
+      "type": "testsfdsfdsfs",
+      "project_id": "10"
+    },
+    "text": "Comple software cofiguration manaement pln",
+    "fieldValues": {}
+  },
+  "system_id": "{{limitedSystemId}}",
+  "type": "FIX_SPELLING_AND_GRAMMAR",
+  "context": [
+  ]
+}
+
+> {%
+    client.test("Test refactoring - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    client.test("Test refactoring - Test output", function () {
+        const expectedText = "Complete software configuration management plan";
+        client.assert(response.body.text.startsWith(expectedText), "Expected text to start with '" + expectedText + "', got '" + response.body.text + "'");
+    });
+%}
+
+
+#### Test refactoring: Translate
+POST {{apiUrl}}/ai/refactor
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "362933",
+      "name": "testsfdsfdsfs",
+      "type": "testsfdsfdsfs",
+      "project_id": "10"
+    },
+    "text": "This is an test for translation.",
+    "fieldValues": {}
+  },
+  "system_id": "{{limitedSystemId}}",
+  "type": "TRANSLATE",
+  "config": {
+    "language": "ro_RO"
+  },
+  "context": [
+  ]
+}
+
+
+#### Test refactoring: Change tone
+POST {{apiUrl}}/ai/refactor
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "362933",
+      "name": "testsfdsfdsfs",
+      "type": "testsfdsfdsfs",
+      "project_id": "10"
+    },
+    "text": "This is an test for translation.",
+    "fieldValues": {}
+  },
+  "system_id": "{{limitedSystemId}}",
+  "type": "CHANGE_TONE",
+  "config": {
+    "tone": "childish"
+  },
+  "context": [
+  ]
+}
+
+> {%
+    client.test("Test refactoring - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}
+
+
+#### No permissions for ai trace
+POST {{apiUrl}}/ai/refactor
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+Prefer: ai-trace,ai-dry-run
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "362933",
+      "name": "testsfdsfdsfs",
+      "type": "testsfdsfdsfs",
+      "project_id": "10"
+    },
+    "text": "This is an test for translation.",
+    "fieldValues": {}
+  },
+  "system_id": "{{limitedSystemId}}",
+  "type": "CHANGE_TONE",
+  "config": {
+    "tone": "childish"
+  },
+  "context": [
+  ]
+}
+
+> {%
+    client.test("No permissions trace ai - Status Code is 403", function () {
+        client.assert(response.status === 403, "Expected status 403, got " + response.status);
+    });
+%}
+
+#### Test refactoring: Translate with bad config
+POST {{apiUrl}}/ai/refactor
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "362933",
+      "name": "testsfdsfdsfs",
+      "type": "testsfdsfdsfs",
+      "project_id": "10"
+    },
+    "text": "This is an test for translation.",
+    "fieldValues": {}
+  },
+  "system_id": "{{limitedSystemId}}",
+  "type": "TRANSLATE",
+  "context": [
+  ]
+}
+
+> {%
+    client.test("Test refactoring - Status Code is 400", function () {
+        client.assert(response.status === 400, "Expected status 400, got " + response.status);
+    });
+%}
+
+#### Test decomposition
+POST {{apiUrl}}/ai/decompose
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+Origin: {{system1_origin}}
+Accept: application/json
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "15118",
+      "name": "Design Control Project Management",
+      "type": "Design Control Project Management",
+      "project_id": "10"
+    },
+    "text": "The new Glucose Meter kit.\n<p></p>",
+    "title": "SuperMeter Plus v1.2",
+    "modified_on": "2023-06-06T12:50:36.000Z",
+    "id": "1449",
+    "fieldValues": {
+      "createdAt": "2023-06-06T12:50:36.280",
+      "Planned End-Of-Life Date": 1601453153000,
+      "Actual Release Date": 1609405083000,
+      "createdBy": "mtesmer@iqnox.com",
+      "endDate": "2020-12-31T11:27:00.000",
+      "modifiedAt": "2023-06-06T12:50:36.280",
+      "modifiedBy": "mtesmer@iqnox.com",
+      "startDate": "2019-08-01T08:05:41.000",
+      "status": "Unreleased",
+      "severities": []
+    }
+  },
+  "to": {
+    "id": "370478",
+    "name": "Requirement",
+    "type": "auto-analyze-p2",
+    "project_id": "10"
+  },
+  "context": [],
+  "system_id": "{{limitedSystemId}}"
+}
+
+> {%
+    client.test("Test decomposition - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+%}

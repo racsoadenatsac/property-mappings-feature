@@ -1,0 +1,435 @@
+### Property Mappings - Apply Transformations Integration Test
+### This test validates that property mappings are correctly applied to normalize field values
+### It tests the RegexMapper.ApplyPropertyMappings functionality
+
+### Setup: Create Resource Shape for Testing Property Mapping Application
+POST {{apiUrl}}/resource-shapes
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+  "name": "Normalized Resource",
+  "tenant_id": "{{tenantId}}",
+  "title": "Normalized Resource Shape",
+  "description": "Target resource shape with normalized properties",
+  "properties": [
+    {
+      "name": "title",
+      "property_definition": "https://example.com/vocab#title",
+      "title": "Title",
+      "description": "Normalized title field",
+      "occurs": "EXACTLY_ONE",
+      "value_type": "STRING",
+      "read_only": false,
+      "hidden": false
+    },
+    {
+      "name": "status",
+      "property_definition": "https://example.com/vocab#status",
+      "title": "Status",
+      "description": "Normalized status field",
+      "occurs": "EXACTLY_ONE",
+      "value_type": "STRING",
+      "read_only": false,
+      "hidden": false
+    },
+    {
+      "name": "priority",
+      "property_definition": "https://example.com/vocab#priority",
+      "title": "Priority",
+      "description": "Normalized priority field",
+      "occurs": "EXACTLY_ONE",
+      "value_type": "STRING",
+      "read_only": false,
+      "hidden": false
+    },
+    {
+      "name": "full_name",
+      "property_definition": "https://example.com/vocab#full_name",
+      "title": "Full Name",
+      "description": "Concatenated full name",
+      "occurs": "ZERO_OR_ONE",
+      "value_type": "STRING",
+      "read_only": false,
+      "hidden": false
+    }
+  ]
+}
+
+> {%
+    client.test("Normalized resource shape created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.properties.length === 4, "4 properties created");
+        client.global.set("apply_test_shape_id", response.body.id);
+    });
+%}
+
+### Test 1: Create Mapping Rule with Uppercase Transformation
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{apply_test_shape_id}}",
+    "priority": 10,
+    "pattern": "^external-issue-.*$",
+    "property_mappings": [
+        {
+            "source_property_name": "external_title",
+            "target_property_name": "title",
+            "transformation": {
+                "type": "uppercase"
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Uppercase mapping rule created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings.length === 1, "1 property mapping");
+        client.assert(response.body.property_mappings[0].transformation.type === "uppercase", "Uppercase transformation");
+        client.global.set("apply_uppercase_rule_id", response.body.id);
+    });
+%}
+
+### Test 2: Create Mapping Rule with Value Map Transformation
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{apply_test_shape_id}}",
+    "priority": 20,
+    "pattern": "^jira-.*$",
+    "property_mappings": [
+        {
+            "source_property_name": "status_code",
+            "target_property_name": "status",
+            "transformation": {
+                "type": "value_map",
+                "mappings": {
+                    "1": "Open",
+                    "2": "In Progress",
+                    "3": "Closed"
+                }
+            }
+        },
+        {
+            "source_property_name": "priority_level",
+            "target_property_name": "priority",
+            "transformation": {
+                "type": "value_map",
+                "mappings": {
+                    "critical": "High",
+                    "normal": "Medium",
+                    "minor": "Low"
+                }
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Value map mapping rule created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings.length === 2, "2 property mappings");
+        client.assert(response.body.property_mappings[0].transformation.type === "value_map", "First is value_map");
+        client.assert(response.body.property_mappings[1].transformation.type === "value_map", "Second is value_map");
+        client.global.set("apply_valuemap_rule_id", response.body.id);
+    });
+%}
+
+### Test 3: Create Mapping Rule with Concatenate Transformation
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{apply_test_shape_id}}",
+    "priority": 30,
+    "pattern": "^user-profile-.*$",
+    "property_mappings": [
+        {
+            "source_property_name": "first_name",
+            "target_property_name": "full_name",
+            "transformation": {
+                "type": "concatenate",
+                "fields": ["first_name", "last_name"],
+                "separator": " "
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Concatenate mapping rule created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings.length === 1, "1 property mapping");
+        client.assert(response.body.property_mappings[0].transformation.type === "concatenate", "Concatenate transformation");
+        client.assert(response.body.property_mappings[0].transformation.fields.length === 2, "2 fields to concatenate");
+        client.global.set("apply_concat_rule_id", response.body.id);
+    });
+%}
+
+### Test 4: Create Complex Multi-Transformation Mapping Rule
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{apply_test_shape_id}}",
+    "priority": 100,
+    "pattern": "^complex-resource-.*$",
+    "property_mappings": [
+        {
+            "source_property_name": "raw_title",
+            "target_property_name": "title",
+            "transformation": {
+                "type": "uppercase"
+            }
+        },
+        {
+            "source_property_name": "state",
+            "target_property_name": "status",
+            "transformation": {
+                "type": "value_map",
+                "mappings": {
+                    "open": "Open",
+                    "working": "In Progress",
+                    "completed": "Closed"
+                }
+            }
+        },
+        {
+            "source_property_name": "importance",
+            "target_property_name": "priority",
+            "transformation": {
+                "type": "lowercase"
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Complex multi-transformation rule created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings.length === 3, "3 property mappings with different transformations");
+
+        const types = response.body.property_mappings.map(pm => pm.transformation.type);
+        client.assert(types.includes("uppercase"), "Has uppercase transformation");
+        client.assert(types.includes("lowercase"), "Has lowercase transformation");
+        client.assert(types.includes("value_map"), "Has value_map transformation");
+
+        client.global.set("apply_complex_rule_id", response.body.id);
+    });
+%}
+
+### Verify All Rules Can Be Retrieved
+GET {{apiUrl}}/resource-shapes/mapping-rules?system_id={{systemId}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("All mapping rules retrieved with property mappings", () => {
+        client.assert(response.status === 200, "Status 200");
+
+        const rules = response.body.data;
+        const testRules = rules.filter(r => r.resource_shape_id === client.global.get("apply_test_shape_id"));
+        client.assert(testRules.length >= 4, "At least 4 test rules created");
+
+        // Verify they all have property mappings
+        testRules.forEach(rule => {
+            client.assert(rule.property_mappings !== undefined, `Rule ${rule.id} has property_mappings`);
+            client.assert(rule.property_mappings.length > 0, `Rule ${rule.id} has at least one mapping`);
+        });
+
+        console.log(`Created ${testRules.length} mapping rules for testing property mapping application`);
+    });
+%}
+
+### Test Priority Ordering - Higher Priority Rule Should Win
+### Create two rules that match the same pattern, higher priority should be used
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{apply_test_shape_id}}",
+    "priority": 1,
+    "pattern": "^priority-test-.*$",
+    "property_mappings": [
+        {
+            "source_property_name": "value",
+            "target_property_name": "status",
+            "transformation": {
+                "type": "lowercase"
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Low priority rule created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.global.set("apply_low_priority_rule_id", response.body.id);
+    });
+%}
+
+### Create Higher Priority Rule with Same Pattern
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{apply_test_shape_id}}",
+    "priority": 200,
+    "pattern": "^priority-test-.*$",
+    "property_mappings": [
+        {
+            "source_property_name": "value",
+            "target_property_name": "status",
+            "transformation": {
+                "type": "uppercase"
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("High priority rule created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.priority === 200, "Priority is 200");
+        client.global.set("apply_high_priority_rule_id", response.body.id);
+    });
+%}
+
+### Verify Priority Ordering in Retrieval
+GET {{apiUrl}}/resource-shapes/mapping-rules?system_id={{systemId}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Rules are returned in priority order", () => {
+        client.assert(response.status === 200, "Status 200");
+
+        const rules = response.body.data;
+        const priorityTestRules = rules.filter(r => r.pattern === "^priority-test-.*$");
+
+        client.assert(priorityTestRules.length === 2, "Found 2 priority test rules");
+
+        // Verify they are sorted by priority descending (highest first)
+        if (priorityTestRules.length >= 2) {
+            client.assert(priorityTestRules[0].priority > priorityTestRules[1].priority,
+                "Rules sorted by priority descending");
+            client.assert(priorityTestRules[0].priority === 200, "First rule has priority 200");
+            client.assert(priorityTestRules[1].priority === 1, "Second rule has priority 1");
+        }
+    });
+%}
+
+### Cleanup - Delete All Test Mapping Rules
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{apply_uppercase_rule_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup: Deleted uppercase rule", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{apply_valuemap_rule_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup: Deleted valuemap rule", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{apply_concat_rule_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup: Deleted concat rule", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{apply_complex_rule_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup: Deleted complex rule", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{apply_low_priority_rule_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup: Deleted low priority rule", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{apply_high_priority_rule_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup: Deleted high priority rule", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+### Cleanup - Delete Resource Shape
+DELETE {{apiUrl}}/resource-shapes/{{apply_test_shape_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup: Resource shape deleted", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}

@@ -1,0 +1,633 @@
+### Create Resource Shape for Property Mapping Tests
+POST {{apiUrl}}/resource-shapes
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+  "name": "Jira Issue",
+  "tenant_id": "{{tenantId}}",
+  "title": "Jira Issue Shape",
+  "description": "Resource shape for testing property mappings with Jira-like fields",
+  "properties": [
+    {
+      "name": "title",
+      "property_definition": "https://example.com/vocab#title",
+      "title": "Title",
+      "description": "Issue title",
+      "occurs": "EXACTLY_ONE",
+      "value_type": "STRING",
+      "read_only": false,
+      "hidden": false
+    },
+    {
+      "name": "description",
+      "property_definition": "https://example.com/vocab#description",
+      "title": "Description",
+      "description": "Issue description",
+      "occurs": "ZERO_OR_ONE",
+      "value_type": "STRING",
+      "read_only": false,
+      "hidden": false
+    },
+    {
+      "name": "status",
+      "property_definition": "https://example.com/vocab#status",
+      "title": "Status",
+      "description": "Issue status",
+      "occurs": "EXACTLY_ONE",
+      "value_type": "STRING",
+      "read_only": false,
+      "hidden": false,
+      "allowed_values": ["Open", "In Progress", "Done"]
+    },
+    {
+      "name": "priority",
+      "property_definition": "https://example.com/vocab#priority",
+      "title": "Priority",
+      "description": "Issue priority",
+      "occurs": "EXACTLY_ONE",
+      "value_type": "INTEGER",
+      "read_only": false,
+      "hidden": false
+    },
+    {
+      "name": "tags",
+      "property_definition": "https://example.com/vocab#tags",
+      "title": "Tags",
+      "description": "Issue tags",
+      "occurs": "ZERO_OR_MANY",
+      "value_type": "STRING",
+      "read_only": false,
+      "hidden": false
+    },
+    {
+      "name": "full_name",
+      "property_definition": "https://example.com/vocab#full_name",
+      "title": "Full Name",
+      "description": "Full name concatenated",
+      "occurs": "ZERO_OR_ONE",
+      "value_type": "STRING",
+      "read_only": false,
+      "hidden": false
+    }
+  ]
+}
+
+> {%
+    client.test("Property Mapping Shape created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.properties.length === 6, "6 properties created");
+        client.global.set("pm_resource_shape_id", response.body.id);
+    });
+%}
+
+### Create External Mapping Rule with One-to-One Property Mapping
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 1,
+    "pattern": "jira:issue:*",
+    "property_mappings": [
+        {
+            "source_property_name": "summary",
+            "target_property_name": "title",
+            "transformation": {
+                "type": "one_to_one"
+            }
+        },
+        {
+            "source_property_name": "desc",
+            "target_property_name": "description",
+            "transformation": {
+                "type": "one_to_one"
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Mapping rule with one_to_one transformations created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings !== undefined, "Property mappings present");
+        client.assert(response.body.property_mappings.length === 2, "2 property mappings created");
+        client.assert(response.body.property_mappings[0].source_property_name === "summary", "First mapping source is 'summary'");
+        client.assert(response.body.property_mappings[0].target_property_name === "title", "First mapping target is 'title'");
+        client.assert(response.body.property_mappings[0].transformation.type === "one_to_one", "First mapping is one_to_one");
+        client.global.set("pm_mapping_rule_id_1", response.body.id);
+        client.global.set("pm_mapping_1_id", response.body.property_mappings[0].id);
+    });
+%}
+
+### Get External Mapping Rule - Verify Property Mappings Included
+GET {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_1}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Retrieved mapping rule includes property mappings", () => {
+        client.assert(response.status === 200, "Status 200");
+        client.assert(response.body.property_mappings !== undefined, "Property mappings included");
+        client.assert(response.body.property_mappings.length === 2, "2 property mappings retrieved");
+        client.assert(response.body.property_mappings[0].id !== undefined, "Property mapping has ID");
+        client.assert(response.body.property_mappings[0].mapping_rule_id === response.body.id, "Property mapping references correct rule");
+    });
+%}
+
+### Create Mapping Rule with Uppercase Transformation
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 2,
+    "pattern": "jira:uppercase:*",
+    "property_mappings": [
+        {
+            "source_property_name": "title_field",
+            "target_property_name": "title",
+            "transformation": {
+                "type": "uppercase"
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Mapping rule with uppercase transformation created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings.length === 1, "1 property mapping");
+        client.assert(response.body.property_mappings[0].transformation.type === "uppercase", "Uppercase transformation");
+        client.global.set("pm_mapping_rule_id_2", response.body.id);
+    });
+%}
+
+### Create Mapping Rule with Lowercase Transformation
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 3,
+    "pattern": "jira:lowercase:*",
+    "property_mappings": [
+        {
+            "source_property_name": "STATUS",
+            "target_property_name": "status",
+            "transformation": {
+                "type": "lowercase"
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Mapping rule with lowercase transformation created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings.length === 1, "1 property mapping");
+        client.assert(response.body.property_mappings[0].transformation.type === "lowercase", "Lowercase transformation");
+        client.global.set("pm_mapping_rule_id_3", response.body.id);
+    });
+%}
+
+### Create Mapping Rule with Value Map Transformation
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 4,
+    "pattern": "jira:valuemap:*",
+    "property_mappings": [
+        {
+            "source_property_name": "priority_text",
+            "target_property_name": "priority",
+            "transformation": {
+                "type": "value_map",
+                "mappings": {
+                    "Highest": 1,
+                    "High": 2,
+                    "Medium": 3,
+                    "Low": 4,
+                    "Lowest": 5
+                }
+            }
+        },
+        {
+            "source_property_name": "status_code",
+            "target_property_name": "status",
+            "transformation": {
+                "type": "value_map",
+                "mappings": {
+                    "1": "Open",
+                    "2": "In Progress",
+                    "3": "Done"
+                }
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Mapping rule with value_map transformation created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings.length === 2, "2 property mappings");
+        client.assert(response.body.property_mappings[0].transformation.type === "value_map", "Value map transformation");
+        client.assert(response.body.property_mappings[0].transformation.mappings !== undefined, "Mappings object present");
+        client.assert(response.body.property_mappings[0].transformation.mappings["Highest"] === 1, "Mapping value correct");
+        client.global.set("pm_mapping_rule_id_4", response.body.id);
+    });
+%}
+
+### Create Mapping Rule with Concatenate Transformation
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 5,
+    "pattern": "jira:concat:*",
+    "property_mappings": [
+        {
+            "source_property_name": "combined_name",
+            "target_property_name": "full_name",
+            "transformation": {
+                "type": "concatenate",
+                "fields": ["first_name", "last_name"],
+                "separator": " "
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Mapping rule with concatenate transformation created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings.length === 1, "1 property mapping");
+        client.assert(response.body.property_mappings[0].transformation.type === "concatenate", "Concatenate transformation");
+        client.assert(response.body.property_mappings[0].transformation.fields !== undefined, "Fields array present");
+        client.assert(response.body.property_mappings[0].transformation.fields.length === 2, "2 fields to concatenate");
+        client.assert(response.body.property_mappings[0].transformation.separator === " ", "Separator is space");
+        client.global.set("pm_mapping_rule_id_5", response.body.id);
+    });
+%}
+
+### Create Mapping Rule with Multiple Transformation Types
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 10,
+    "pattern": "jira:complex:*",
+    "property_mappings": [
+        {
+            "source_property_name": "summary",
+            "target_property_name": "title",
+            "transformation": {
+                "type": "uppercase"
+            }
+        },
+        {
+            "source_property_name": "description",
+            "target_property_name": "description",
+            "transformation": {
+                "type": "one_to_one"
+            }
+        },
+        {
+            "source_property_name": "customfield_10234",
+            "target_property_name": "priority",
+            "transformation": {
+                "type": "value_map",
+                "mappings": {
+                    "Critical": 1,
+                    "Normal": 3,
+                    "Minor": 5
+                }
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Complex mapping rule with mixed transformations created", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings.length === 3, "3 property mappings with different types");
+
+        const types = response.body.property_mappings.map(pm => pm.transformation.type).sort();
+        client.assert(types[0] === "one_to_one", "Has one_to_one");
+        client.assert(types[1] === "uppercase", "Has uppercase");
+        client.assert(types[2] === "value_map", "Has value_map");
+
+        client.global.set("pm_mapping_rule_id_complex", response.body.id);
+    });
+%}
+
+### Search External Mapping Rules - Verify Property Mappings Included
+GET {{apiUrl}}/resource-shapes/mapping-rules?system_id={{systemId}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Search returns rules with property mappings", () => {
+        client.assert(response.status === 200, "Status 200");
+        client.assert(response.body.data.length >= 6, "At least 6 mapping rules");
+
+        const rulesWithMappings = response.body.data.filter(r => r.property_mappings && r.property_mappings.length > 0);
+        client.assert(rulesWithMappings.length >= 6, "At least 6 rules have property mappings");
+    });
+%}
+
+### Update Mapping Rule - Replace Property Mappings
+PATCH {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_1}}
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "id": "{{pm_mapping_rule_id_1}}",
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 1,
+    "pattern": "jira:issue:updated:*",
+    "property_mappings": [
+        {
+            "source_property_name": "summary",
+            "target_property_name": "title",
+            "transformation": {
+                "type": "uppercase"
+            }
+        },
+        {
+            "source_property_name": "status_field",
+            "target_property_name": "status",
+            "transformation": {
+                "type": "value_map",
+                "mappings": {
+                    "open": "Open",
+                    "in_progress": "In Progress",
+                    "done": "Done"
+                }
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Mapping rule updated - property mappings replaced", () => {
+        client.assert(response.status === 200, "Status 200");
+        client.assert(response.body.pattern === "jira:issue:updated:*", "Pattern updated");
+        client.assert(response.body.property_mappings.length === 2, "Property mappings replaced (was 2, still 2)");
+        client.assert(response.body.property_mappings[0].transformation.type === "uppercase", "First mapping now uppercase");
+        client.assert(response.body.property_mappings[1].source_property_name === "status_field", "Second mapping is new");
+    });
+%}
+
+### Update Mapping Rule - Remove All Property Mappings
+PATCH {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_2}}
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "id": "{{pm_mapping_rule_id_2}}",
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 2,
+    "pattern": "jira:uppercase:*",
+    "property_mappings": []
+}
+
+> {%
+    client.test("Mapping rule updated - all property mappings removed", () => {
+        client.assert(response.status === 200, "Status 200");
+        client.assert(response.body.property_mappings.length === 0, "No property mappings");
+    });
+%}
+
+### Create Mapping Rule Without Property Mappings
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 20,
+    "pattern": "jira:no-mappings:*"
+}
+
+> {%
+    client.test("Mapping rule created without property mappings", () => {
+        client.assert(response.status === 201, "Status 201");
+        client.assert(response.body.property_mappings === undefined || response.body.property_mappings.length === 0, "No property mappings");
+        client.global.set("pm_mapping_rule_no_mappings", response.body.id);
+    });
+%}
+
+### Test Invalid Property Mapping - Non-existent Target Property
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 99,
+    "pattern": "jira:invalid:*",
+    "property_mappings": [
+        {
+            "source_property_name": "some_field",
+            "target_property_name": "nonexistent_property",
+            "transformation": {
+                "type": "one_to_one"
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Creating mapping with invalid target property fails", () => {
+        client.assert(response.status >= 400 && response.status < 500, "Client error status (4xx)");
+    });
+%}
+
+### Test Duplicate Source Property in Same Rule
+POST {{apiUrl}}/resource-shapes/mapping-rules
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+{
+    "system_id": "{{systemId}}",
+    "resource_shape_id": "{{pm_resource_shape_id}}",
+    "priority": 98,
+    "pattern": "jira:duplicate:*",
+    "property_mappings": [
+        {
+            "source_property_name": "summary",
+            "target_property_name": "title",
+            "transformation": {
+                "type": "one_to_one"
+            }
+        },
+        {
+            "source_property_name": "summary",
+            "target_property_name": "description",
+            "transformation": {
+                "type": "lowercase"
+            }
+        }
+    ]
+}
+
+> {%
+    client.test("Creating mapping with duplicate source property fails", () => {
+        client.assert(response.status >= 400 && response.status < 500, "Client error status (4xx)");
+    });
+%}
+
+### Delete Mapping Rule - Verify Cascade Delete of Property Mappings
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_complex}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Mapping rule deleted", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+### Verify Deleted Mapping Rule is Gone
+GET {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_complex}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Deleted mapping rule not found", () => {
+        client.assert(response.status === 404, "Status 404 - rule deleted");
+    });
+%}
+
+### Cleanup - Delete All Test Mapping Rules
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_1}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup rule 1", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_2}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup rule 2", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_3}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup rule 3", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_4}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup rule 4", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_id_5}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup rule 5", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+###
+DELETE {{apiUrl}}/resource-shapes/mapping-rules/{{pm_mapping_rule_no_mappings}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Cleanup rule without mappings", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}
+
+### Cleanup - Delete Resource Shape
+DELETE {{apiUrl}}/resource-shapes/{{pm_resource_shape_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+
+> {%
+    client.test("Resource shape deleted", () => {
+        client.assert(response.status === 204, "Status 204");
+    });
+%}

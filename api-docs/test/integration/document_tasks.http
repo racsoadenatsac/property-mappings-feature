@@ -1,0 +1,41 @@
+// This file tests if document task creation is working as expected
+
+### Create a processing task
+
+POST {{apiUrl}}/documents/tasks
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "storage_key": "7c9372ff-c8a7-4dfb-a683-32efc6699b60",
+  "file_name": "testfile.pdf",
+  "file_type": "application/pdf",
+  "task_type": "DOCUMENT_STRUCTURE",
+  "system_id": "7c9372ff-c8a7-4dfb-a683-32efc6699b60"
+}
+
+> {%
+    client.test("Create Document Task", function () {
+        client.assert(response.status === 201, "Expected status 201, got " + response.status);
+        let task = response.body;
+        client.global.set("task_id", task.id);
+        client.assert(task.id, "Task ID should be present");
+    });
+%}
+
+### Verify that the task was created
+
+GET {{apiUrl}}/documents/tasks/{{task_id}}
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Get document task", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+        let task = response.body;
+        client.assert(task.id === client.global.get("task_id"), "Task ID should match");
+        client.assert(task.status === "PENDING", "Task status should be PENDING");
+    });
+%}

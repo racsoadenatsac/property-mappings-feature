@@ -1,0 +1,567 @@
+include:
+  - template: Security/SAST.gitlab-ci.yml
+  - template: Security/Secret-Detection.gitlab-ci.yml
+  - template: Security/API-Security.gitlab-ci.yml
+
+image: golang:latest
+
+stages:
+  - pre
+  - test
+  - build
+  - docs
+  - release
+  - deploy
+  - dast
+
+prepare_variables:
+  stage: pre
+  script:
+    - PACKAGE_VERSION=${CI_COMMIT_TAG#*/}
+    - PACKAGE_NAME=iqnect_api
+    - echo "PACKAGE_VERSION=${PACKAGE_VERSION}" >> build.env
+    - echo "PACKAGE_NAME=${PACKAGE_NAME}" >> build.env
+    - echo "PACKAGE_REGISTRY_URL=${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/release/${PACKAGE_VERSION}" >> build.env
+    - echo "RELEASE_ZIP=${PACKAGE_NAME}-${PACKAGE_VERSION}.zip" >> build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+
+.dev_job:
+  variables:
+    ENVIRONMENT: dev
+    ROLE_ARN: arn:aws:iam::339713055223:role/GitLab
+    BASTION_INSTANCE_ID: i-07d7d3f990f6db3de
+    AWS_REST_API_ID: hgrwhp3dxg
+    AWS_API_GATEWAY_CREDENTIAL_ARN: arn:aws:iam::339713055223:role/rest-api-RestAPIRole-jpa2vN2HNJLP
+    S3_ASSET_BUCKET: assets-us-east-1-339713055223
+    S3_FRONTEND_BUCKET: frontends-us-east-1-339713055223
+    FRONTEND_STACK_NAME: frontend
+    AWS_REGION: us-east-1
+    DATABASE_HOST: aurora-postgres-proxy.proxy-cdu6qasa4kzm.us-east-1.rds.amazonaws.com
+    DATABASE_NAME: iqnect
+    DATABASE_SECRET: aurora-postgres-secret
+    LAMBDA_ECR_REGISTRY: 339713055223.dkr.ecr.us-east-1.amazonaws.com/iqnect
+    LAMBDA_EMBEDDER_CONCURRENCY: 0  # Todo: set this to 1 when the embedder is ready for production
+    # Allow out of order migrations, as this is a development environment, see https://www.red-gate.com/hub/product-learning/flyway/how-to-fix-or-avoid-ignored-migrations-in-flyway?topic=hotfix
+    FLYWAY_OUT_OF_ORDER: true
+  rules:
+    - if: ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push") || $CI_PIPELINE_SOURCE == "web"
+
+.uat_job:
+  variables:
+    ENVIRONMENT: uat
+    ROLE_ARN: arn:aws:iam::329599645582:role/GitLab
+    BASTION_INSTANCE_ID: i-0f5a0869a27670f5a
+    AWS_REST_API_ID: eemt9i93ia
+    AWS_API_GATEWAY_CREDENTIAL_ARN: arn:aws:iam::329599645582:role/rest-api-RestAPIRole-gsaA2nUZFCIT
+    S3_ASSET_BUCKET: assets-us-east-1-329599645582
+    S3_FRONTEND_BUCKET: frontends-us-east-1-329599645582
+    FRONTEND_STACK_NAME: frontend
+    AWS_REGION: us-east-1
+    DATABASE_HOST: aurora-postgres-proxy.proxy-c5m4y08eqvhl.us-east-1.rds.amazonaws.com
+    DATABASE_NAME: iqnect
+    DATABASE_SECRET: aurora-postgres-secret
+    LAMBDA_ECR_REGISTRY: 329599645582.dkr.ecr.us-east-1.amazonaws.com/iqnect
+    LAMBDA_EMBEDDER_CONCURRENCY: 0 # Todo: set this to 2 when the embedder is ready for production
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^release\/.*/
+
+.prod_job:
+  variables:
+    ENVIRONMENT: prod
+    ROLE_ARN: arn:aws:iam::992382730950:role/GitLab
+    BASTION_INSTANCE_ID: i-0d619b294516b7079
+    AWS_REST_API_ID: qrvvra7xqj
+    AWS_API_GATEWAY_CREDENTIAL_ARN: arn:aws:iam::992382730950:role/rest-api-RestAPIRole-nPfSYlCKOqc9
+    S3_ASSET_BUCKET: assets-us-east-1-992382730950
+    S3_FRONTEND_BUCKET: frontends-us-east-1-992382730950
+    FRONTEND_STACK_NAME: Frontends
+    AWS_REGION: us-east-1
+    DATABASE_HOST: aurora-postgres-proxy.proxy-clgumswywhn6.us-east-1.rds.amazonaws.com
+    DATABASE_NAME: iqnect
+    DATABASE_SECRET: aurora-postgres-secret
+    LAMBDA_ECR_REGISTRY: 992382730950.dkr.ecr.us-east-1.amazonaws.com/iqnect
+    LAMBDA_EMBEDDER_CONCURRENCY: 0 # Todo: set this to 3 when the embedder is ready for production
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^release\/.*/
+
+# The before_script that can be added to a job in order for it to have AWS credentials
+.aws_login_before_script: &aws_login_before_script
+  # Update apt caches
+  - apt-get update > /dev/null
+  # Install AWS CLI, Session Manager Plugin, and get AWS credentials
+  - apt-get install unzip zip jq -y
+  - curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+  - unzip -q awscliv2.zip
+  - ./aws/install
+  - curl "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb" -o "session-manager-plugin.deb"
+  - dpkg -i session-manager-plugin.deb
+  - rm -rf aws/ awscliv2.zip session-manager-plugin.deb
+  - >
+    export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s"
+    $(aws sts assume-role-with-web-identity
+    --role-arn $ROLE_ARN
+    --role-session-name "GitLab-${GITLAB_USER_LOGIN}-${CI_PROJECT_ID}-${CI_PIPELINE_ID}"
+    --web-identity-token $AWS_OIDC_TOKEN
+    --duration-seconds 900
+    --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]'
+    --output text))
+  - aws sts get-caller-identity
+
+# Tests the code for any issues
+format:
+  stage: test
+  needs: []
+  script:
+    - go fmt $(go list ./... | grep -v /vendor/)
+    - go vet $(go list ./... | grep -v /vendor/)
+
+test:
+  tags:
+    # Use a more powerful runner for the tests
+    - saas-linux-large-amd64
+  stage: test
+  services:
+    - postgres
+  variables:
+    POSTGRES_DB: iqnect
+    POSTGRES_USER: iqnect_system_user
+    POSTGRES_PASSWORD: TEST_PASSWORD
+    INTEGRATION_TESTDB: true
+    INTEGRATION_OPENAI: true
+    FLYWAY_LOCATIONS: filesystem:sql
+    FLYWAY_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+    FLYWAY_USER: ${POSTGRES_USER}
+    FLYWAY_PASSWORD: ${POSTGRES_PASSWORD}
+    BUILD_DIR: build
+    COVERAGE_DIR: coverage_dir
+    COVERAGE_FILE: combined_coverage.txt
+    SERVER_LOG_FILE: server.log
+    HTTPYAC_STATUS_FILE: httpyac_status.txt
+    ROLE_ARN: arn:aws:iam::339713055223:role/GitLab
+    AWS_STS_REGIONAL_ENDPOINTS: regional
+    AWS_REGION: us-east-1
+  needs: [ ]
+  id_tokens:
+    AWS_OIDC_TOKEN:
+      aud: https://gitlab.com
+  before_script:
+    # Install Flyway
+    - wget -qO- https://download.red-gate.com/maven/release/com/redgate/flyway/flyway-commandline/10.17.0/flyway-commandline-10.17.0-linux-x64.tar.gz | tar -xvz > /dev/null
+    - ln -s `pwd`/flyway-10.17.0/flyway /usr/local/bin/flyway
+
+    # Install Node.js and httpyac
+    - curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.3/install.sh | bash > /dev/null
+    - export NVM_DIR=$HOME/.nvm && . $NVM_DIR/nvm.sh --no-use
+    - nvm install --lts > /dev/null
+    - npm install -g httpyac
+    # Set up the aws connection
+    - *aws_login_before_script
+
+  script:
+    # Database migration
+    - export PGPASSWORD=$POSTGRES_PASSWORD
+    - export PGUSER=$POSTGRES_USER
+    - export PGDATABASE=$POSTGRES_DB
+    - export PGHOST=postgres
+    - cp $IQNECT_TEST_MIGRATION migrations/sql/V999.0.0__test_data.sql
+    - go run ./cmd/tools/flywayconfig
+    - cd migrations && flyway migrate
+    - cd ..
+
+    # Go unit tests with coverage
+    - go install gotest.tools/gotestsum@latest
+    - gotestsum --junitfile unit_test.xml --format testname -- $(go list ./... | grep -v /vendor/) -v -race -count 1 -coverprofile=unit_coverage.txt -coverpkg=./...
+
+    # Build and start the Go server with coverage instrumentation
+    - mkdir -p $BUILD_DIR
+    - go build -o $BUILD_DIR/server -cover -coverpkg=./... ./cmd/server
+    - cp $IQNECT_CONFIG_FILE config/config.json
+    - mkdir -p $COVERAGE_DIR
+    - GOCOVERDIR=$COVERAGE_DIR ./build/server --local > $SERVER_LOG_FILE 2>&1 &
+    - SERVER_PID=$!
+
+    # Run httpyac tests from the integration folder
+    - touch $HTTPYAC_STATUS_FILE
+    - cp api-docs/test/http-client.env.json .
+    - httpyac send --bail --raw api-docs/test/integration/*.http --timeout 120000 -e local -a --junit > integration_report.xml || echo $? > $HTTPYAC_STATUS_FILE
+
+    # Stop the server
+    - kill $SERVER_PID
+
+    # Convert integration test coverage data to a coverprofile
+    - go tool covdata textfmt -i=$COVERAGE_DIR -o=integration_coverage.txt
+
+    # Combine unit and integration coverage data
+    - 'echo "mode: atomic" > $COVERAGE_FILE'
+    - cat unit_coverage.txt | grep -v "mode:" >> $COVERAGE_FILE
+    - cat integration_coverage.txt | grep -v "mode:" >> $COVERAGE_FILE
+
+    # Calculate final coverage percentage
+    - FINAL_COVERAGE=$(go tool cover -func=$COVERAGE_FILE | grep total | awk '{print $3}')
+    - 'echo "Final Coverage: $FINAL_COVERAGE"'
+
+    # Convert combined coverage to Cobertura format
+    - go get github.com/boumenot/gocover-cobertura
+    - go run github.com/boumenot/gocover-cobertura < $COVERAGE_FILE > coverage.xml
+
+    # Output combined coverage for GitLab
+    - echo "$FINAL_COVERAGE" > coverage_percentage.txt
+
+    # Fail if httpyac tests failed with an explanation
+    - if [ -s $HTTPYAC_STATUS_FILE ]; then
+      echo "Httpyac tests failed. Check the integration_report.xml and server.log artifacts for details.";
+      exit $(cat $HTTPYAC_STATUS_FILE);
+      fi
+
+  coverage: '/Final Coverage:\s*(\d+(?:\.\d+)?)%/'
+  artifacts:
+    when: always
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+      junit:
+        - unit_test.xml
+        - integration_report.xml
+    paths:
+      - coverage_percentage.txt
+      - $COVERAGE_DIR
+      - $SERVER_LOG_FILE
+      - integration_report.xml
+      - unit_coverage.txt
+
+# Compiles the code and generates the binaries
+compile:
+  stage: build
+  needs:
+    - job: prepare_variables
+  script:
+    # Also build the package for AWS Lambda
+    - GOOS=linux GOARCH=arm64 go build -o build/lambda-all ./cmd/lambda
+    # And run the flywayconfig tool to generate the flyway.conf file
+    - go run ./cmd/tools/flywayconfig
+  artifacts:
+    paths:
+      - build
+      - migrations/flyway.conf
+
+# Executes the final build prior to packaging and executing the release
+prepare_release:
+  stage: release
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^release\/.*/
+  needs:
+    - job: compile
+    - job: prepare_variables
+  script:
+    - apt-get update
+    - apt-get -y install zip
+    - zip -j ${RELEASE_ZIP} build/*
+    - 'curl --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file ${RELEASE_ZIP} ${PACKAGE_REGISTRY_URL}/${RELEASE_ZIP}'
+
+# Creates a new release into gitlab
+release_job:
+  stage: release
+  image: registry.gitlab.com/gitlab-org/release-cli:latest
+  needs:
+    - job: prepare_release
+    - job: prepare_variables
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^release\/.*/
+  before_script: []
+  script:
+    - echo "Running release job for $CI_COMMIT_TAG"
+  release:
+    tag_name: $CI_COMMIT_TAG
+    description: >
+      See the milestone for release notes
+    assets:
+      links:
+        - name: $RELEASE_ZIP
+          url: ${PACKAGE_REGISTRY_URL}/${RELEASE_ZIP}
+          filepath: /binaries/$RELEASE_ZIP
+          link_type: "package"
+
+# This job will run semgrep on the codebase
+semgrep:
+  image: semgrep/semgrep
+  script: semgrep ci
+  variables:
+    SEMGREP_APP_TOKEN: $SEMGREP_APP_TOKEN
+
+.backend_deploy_job:
+  tags:
+    # Use a more powerful runner for the building the docker image
+    - saas-linux-large-amd64
+  needs: [ compile ]
+  variables:
+    DOCKER_DRIVER: overlay2
+    FLYWAY_LOCATIONS: filesystem:sql
+    FLYWAY_URL: jdbc:postgresql://localhost:9999/$DATABASE_NAME
+    FLYWAY_SCHEMAS: "iqnect,analytics,audit,auth,integration,org"
+  # Note that we are not using the "standard" docker:latest image as that's alpine only.
+  # This image in instead ubuntu-based, and enabled usage of flyway, node, etc
+  image: cruizba/ubuntu-dind
+  services:
+    - docker:dind
+  id_tokens:
+    AWS_OIDC_TOKEN:
+      aud: https://gitlab.com
+  before_script:
+    # Install Flyway
+    - wget -qO- https://download.red-gate.com/maven/release/com/redgate/flyway/flyway-commandline/10.17.0/flyway-commandline-10.17.0-linux-x64.tar.gz | tar -xvz > /dev/null
+    - ln -s `pwd`/flyway-10.17.0/flyway /usr/local/bin/flyway
+    # Install Node.js and httpyac
+    - curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.3/install.sh | bash > /dev/null
+    - export NVM_DIR=$HOME/.nvm && . $NVM_DIR/nvm.sh --no-use
+    - nvm install --lts > /dev/null
+    # Set up the aws connection
+    - *aws_login_before_script
+    # Login into the docker registry
+    - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin ${LAMBDA_ECR_REGISTRY}
+    # Generate the lambda zip file name
+    - export LAMBDA_ZIP_FILE=lambda_handler_$CI_COMMIT_SHORT_SHA_$(date -u +"%Y-%m-%dT%H:%M:%SZ").zip
+  script:
+    # Build and push Docker image for the Lambda embedder
+    - cd $CI_PROJECT_DIR/lambda-embedder
+    - docker build --platform linux/arm64 -t ${LAMBDA_ECR_REGISTRY}/embedder:latest .
+    - docker push ${LAMBDA_ECR_REGISTRY}/embedder:latest
+    # Build and push the Docker image for the PDF Processor
+    - cd $CI_PROJECT_DIR
+    - docker build -f cmd/pdf/Dockerfile -t ${LAMBDA_ECR_REGISTRY}/pdf-processor:latest --build-arg ENABLE_DEBUG=false .
+    - docker push ${LAMBDA_ECR_REGISTRY}/pdf-processor:latest
+    # Build the api schema
+    - cd $CI_PROJECT_DIR/api-docs
+    - export AWS_CREDENTIAL_ARN=$AWS_API_GATEWAY_CREDENTIAL_ARN
+    - npm install
+    - npm run compile
+    # Upload the api-docs to S3
+    - aws s3 sync viewers s3://$S3_FRONTEND_BUCKET/landing-page/api-docs --sse
+    # Upload the binaries to S3, ensuring that the lambda-all binary is called 'bootstrap'
+    - mv $CI_PROJECT_DIR/build/lambda-all $CI_PROJECT_DIR/build/bootstrap
+    - cd $CI_PROJECT_DIR/build && zip $LAMBDA_ZIP_FILE bootstrap
+    - aws s3 cp $LAMBDA_ZIP_FILE s3://$S3_ASSET_BUCKET/$LAMBDA_ZIP_FILE --sse
+    # Deploy migration scripts
+    - cd $CI_PROJECT_DIR/migrations/
+    # Grab instance ID to use for a database connection tunnel
+    - 'aws ssm start-session --target $BASTION_INSTANCE_ID --document-name AWS-StartPortForwardingSessionToRemoteHost --parameters "{\"portNumber\": [\"5432\"], \"localPortNumber\": [\"9999\"], \"host\": [\"$DATABASE_HOST\"]}" &'
+    - sleep 5 # Unfortunately, it takes a moment for SSM to connect and set up the local port.
+    # Read from the secret manager the database credentials
+    - RDS_SECRET_VALUE=$(aws secretsmanager get-secret-value --secret-id $DATABASE_SECRET --query SecretString --output text)
+    # Extract the username and password using jq
+    - export FLYWAY_USER=$(echo $RDS_SECRET_VALUE | jq -r '.username')
+    - export FLYWAY_PASSWORD=$(echo $RDS_SECRET_VALUE | jq -r '.password')
+    - flyway migrate info
+    # Push the rest-api cloud formation
+    - aws cloudformation deploy --s3-bucket $S3_ASSET_BUCKET --stack-name rest-api --template-file $CI_PROJECT_DIR/deployments/cloudformation/rest-api.yaml --capabilities CAPABILITY_NAMED_IAM
+    # Push the frontend cloud formation
+    - aws cloudformation deploy --s3-bucket $S3_ASSET_BUCKET --stack-name $FRONTEND_STACK_NAME --template-file $CI_PROJECT_DIR/deployments/cloudformation/frontend.yaml
+    # Push the api gateway config
+    - cd $CI_PROJECT_DIR/api-docs
+    - aws apigateway put-rest-api --rest-api-id $AWS_REST_API_ID --no-fail-on-warnings --body 'fileb://./viewers/openapi.yaml' --mode overwrite
+    - aws apigateway create-deployment --rest-api-id $AWS_REST_API_ID --stage-name release --description "deployed from gitlab, from commit ${CI_COMMIT_SHORT_SHA}"
+    # Push the lambda function cloudformation, using the new file, and updating only S3CodeObject, leaving the rest intact
+    - aws cloudformation deploy --s3-bucket $S3_ASSET_BUCKET --stack-name lambda --template-file $CI_PROJECT_DIR/deployments/cloudformation/lambda-functions.yaml --parameter-overrides S3CodeObject=$LAMBDA_ZIP_FILE --capabilities CAPABILITY_NAMED_IAM
+    # Update the pdf-processor function code
+    - aws lambda update-function-code --function-name PDFProcessor --image-uri ${LAMBDA_ECR_REGISTRY}/pdf-processor:latest --publish --architectures x86_64
+    # Update the lambda function code
+    - EMBEDDER_LAMBDA_VERSION=$(aws lambda update-function-code --function-name IQNECTEmbedder --image-uri ${LAMBDA_ECR_REGISTRY}/embedder:latest --publish --architectures arm64 --output text --query 'Version')
+    # Remove provisioned-concurrency on the current alias
+    - aws lambda delete-provisioned-concurrency-config --function-name IQNECTEmbedder --qualifier current
+    # Point lambda to the new version
+    - aws lambda update-alias --function-name IQNECTEmbedder --name current --function-version $EMBEDDER_LAMBDA_VERSION
+    # Update provisioned concurrency only if LAMBDA_EMBEDDER_CONCURRENCY > 0
+    - |
+      if [ "${LAMBDA_EMBEDDER_CONCURRENCY}" -gt 0 ]; then
+        aws lambda put-provisioned-concurrency-config --function-name IQNECTEmbedder --qualifier current --provisioned-concurrent-executions ${LAMBDA_EMBEDDER_CONCURRENCY}
+      else
+        echo "Skipping provisioned concurrency configuration as LAMBDA_EMBEDDER_CONCURRENCY is ${LAMBDA_EMBEDDER_CONCURRENCY}"
+      fi
+  after_script:
+    # Kill the backend tunnel
+    - "[[ -n $(jobs -p) ]] && kill $(jobs -p)"
+
+Dev Backend Deploy:
+  extends: [.dev_job, .backend_deploy_job]
+  stage: deploy
+  environment:
+    name: Dev Backend
+    deployment_tier: development
+    url: https://dev-api.iqnect.ai
+
+UAT Backend Deploy:
+  extends: [.uat_job, .backend_deploy_job]
+  stage: deploy
+  environment:
+    name: UAT Backend
+    deployment_tier: staging
+    url: https://uat-api.iqnect.ai
+
+PROD Backend Deploy:
+  extends: [.prod_job, .backend_deploy_job]
+  stage: deploy
+  environment:
+    name: PROD Backend
+    deployment_tier: production
+    url: https://api.iqnect.ai
+
+# Validates database.dbml with dbdocs when it changes
+validate_db_docs:
+  stage: test
+  image: node:latest
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web"
+      changes:
+        - migrations/database.dbml
+  needs: []
+  before_script:
+    - npm install -g dbdocs
+  script:
+    - dbdocs validate migrations/database.dbml
+
+# Publishes database documentation to dbdocs when database.dbml changes (only from default branch pushes or web)
+publish_db_docs:
+  stage: docs
+  image: node:latest
+  rules:
+    - if: ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push") || $CI_PIPELINE_SOURCE == "web"
+      changes:
+        - migrations/database.dbml
+  needs:
+    - job: validate_db_docs
+      optional: false
+  before_script:
+    - npm install -g dbdocs
+  script:
+    # internally uses DBDOCS_TOKEN defined in the CI/CD variables
+    # See https://docs.dbdocs.io/features/ci-integration
+    - dbdocs build migrations/database.dbml --project placatus/IQNECT
+
+# -------------------------------- SAST Override ---------------------------------
+#sast:
+#  variables:
+#    SAST_EXCLUDED_PATHS: "vendor,node_modules" # Speed up scans by skipping vendor and node_module folders
+
+
+# -------------------------------- DAST Override ---------------------------------
+# Disable the default API Security job from the template
+# These are individually set within the respective environments
+api_security:
+  rules:
+    - when: never
+
+# -------------------- OAuth token fetchers (per environment) --------------------
+# Produces a dotenv artifact with DAST_API_TOKEN for downstream jobs.
+.fetch_oauth_token_base:
+  stage: pre
+  image: alpine:3.19
+  variables:
+    TOKEN_ENV: "token.env"  # relative to working dir
+  rules:
+    # Only run if both secrets are present; otherwise skip cleanly (no warning).
+    - if: '$OAUTH_CLIENT_ID && $OAUTH_CLIENT_SECRET'
+    - when: never
+  script:
+    - set -euo pipefail
+    - apk add --no-cache curl jq
+    # Sanity checks (fail early with a clear message)
+    - |
+      set -euo pipefail
+      : "${API_URL:?Set API_URL}"
+      : "${OAUTH_CLIENT_ID:?Set OAUTH_CLIENT_ID}"
+      : "${OAUTH_CLIENT_SECRET:?Set OAUTH_CLIENT_SECRET}"
+    # Request token (fail on HTTP >= 400)
+    - |
+      RESP="$(curl -fSs -X POST \
+        "$API_URL/oauth/token" \
+        -d grant_type=client_credentials \
+        -d client_id="$OAUTH_CLIENT_ID" \
+        -d client_secret="$OAUTH_CLIENT_SECRET")"
+    # Log non-sensitive fields and extract access_token (fail if missing)
+    - echo "$RESP" | jq -e '{token_type, expires_in, scope}'
+    - TOKEN="$(echo "$RESP" | jq -re '.access_token')"
+    # Write dotenv file in the working directory
+    - printf 'DAST_API_TOKEN=%s\n' "$TOKEN" > "$TOKEN_ENV"
+    - test -s "$TOKEN_ENV" && echo "Wrote $TOKEN_ENV"
+  artifacts:
+    reports:
+      dotenv: token.env
+
+Fetch OAuth Token (Dev):
+  extends: .fetch_oauth_token_base
+  variables:
+    API_URL: "https://dev-api.iqnect.ai"
+    # OAUTH_CLIENT_ID / OAUTH_CLIENT_SECRET should be defined as masked CI variables (optionally environment-scoped)
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+Fetch OAuth Token (UAT):
+  extends: .fetch_oauth_token_base
+  variables:
+    API_URL: "https://uat-api.iqnect.ai"
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^release\/.*/
+
+Fetch OAuth Token (PROD):
+  extends: .fetch_oauth_token_base
+  variables:
+    API_URL: "https://api.iqnect.ai"
+  when: manual
+  allow_failure: true
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^release\/.*/
+
+# -------------------- API Security base & environment jobs ---------------------
+# Already included: - template: Security/API-Security.gitlab-ci.yml
+.api_security_base:
+  extends: api_security
+  stage: deploy
+  variables:
+    APISEC_OPENAPI: "api-docs/viewers/openapi.yaml"
+    APISEC_PROFILE: "Quick"
+    # Use the token fetched upstream
+    APISEC_HEADERS: "Authorization: Bearer $DAST_API_TOKEN"
+    #APISEC_OPENAPI_MEDIA_TYPES: "application/json" # Speed up scans by assuming all return types are JSON
+    # Helpful if shallow clones cause issues
+    GIT_STRATEGY: fetch
+    GIT_DEPTH: "0"
+  # Run only when the OpenAPI file is present
+  rules:
+    - exists:
+        - api-docs/viewers/openapi.yaml
+
+API Security Dev:
+  extends: .api_security_base
+  needs:
+    - job: Dev Backend Deploy
+      optional: true        # in MR pipelines the deploy job doesn’t exist, so the DAG can’t be built
+    - job: Fetch OAuth Token (Dev)
+      optional: false       # token is required
+  variables:
+    APISEC_TARGET_URL: "https://dev-api.iqnect.ai"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+API Security UAT:
+  extends: .api_security_base
+  needs:
+    - job: UAT Backend Deploy
+    - job: Fetch OAuth Token (UAT)
+  variables:
+    APISEC_TARGET_URL: "https://uat-api.iqnect.ai"
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^release\/.*/
+
+API Security PROD:
+  extends: .api_security_base
+  needs:
+    - job: PROD Backend Deploy
+    - job: Fetch OAuth Token (PROD)
+  variables:
+    APISEC_TARGET_URL: "https://api.iqnect.ai"
+  when: manual
+  allow_failure: true
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^release\/.*/

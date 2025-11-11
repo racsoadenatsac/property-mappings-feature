@@ -1,0 +1,238 @@
+version: "3"
+
+vars:
+  BUILD_DIR: build
+  TIMESTAMP:
+    sh: date +%m-%d-%Y_%H:%M:%S
+  ZIP_FILE: "lambda_handler_{{.TIMESTAMP}}.zip"
+  USAGE_ZIP_FILE: "usage_data_{{.TIMESTAMP}}.zip"
+  PDF_IMAGE_NAME: "pdf-processor-dev"
+  PDF_CONTAINER_NAME: "pdf-processor-dev-container"
+
+# Load environment variables from .env file
+dotenv:
+  - .env
+
+# Specify the environment variables for the Flyway CLI
+env:
+  FLYWAY_URL: "jdbc:postgresql://{{.PGHOST}}:{{.PGPORT}}/{{.PGDATABASE}}"
+  FLYWAY_USER: "{{.PGUSER}}"
+  FLYWAY_PASSWORD: "{{.PGPASSWORD}}"
+  FLYWAY_LOCATIONS: "filesystem:sql"
+  FLYWAY_SCHEMAS: "iqnect,analytics,audit,auth,integration,org,history"
+
+tasks:
+  default:
+    desc: "Default target, runs clean, test, zip, and upload"
+    summary: |
+      This is the default task. It runs the following tasks in order:
+
+      - clean: Cleans the build directory.
+      - test: Runs database tests.
+      - zip: Zips the Go binary.
+      - upload: Uploads the zipped binary to S3.
+    deps: [clean, test, zip, upload]
+
+  clean:
+    desc: "Clean up build directory"
+    summary: "Cleans the build directory by removing all files and creating a fresh directory."
+    cmds:
+      - rm -rf {{.BUILD_DIR}}
+      - mkdir -p {{.BUILD_DIR}}
+
+  prep:
+    desc: "Prepares the codebase and presents any potential issues with code"
+    summary: "Runs go mod tidy, go fmt and go vet"
+    cmds:
+      - go mod tidy
+      - go fmt $(go list ./... | grep -v /vendor/)
+      - go vet $(go list ./... | grep -v /vendor/)
+
+  test:
+    desc: "Run tests"
+    summary: "Runs the Go test suite with integration tests for database and LLM integration."
+    env:
+      INTEGRATION_TESTDB: true
+      INTEGRATION_OPENAI: true
+    deps: [prep]
+    cmds:
+      - go run gotest.tools/gotestsum@latest  -- $(go list ./... | grep -v ./cmd/pdf) -v -race -count 1 -covermode atomic
+
+  integration-test:
+    desc: "Run http integration tests"
+    summary: "Uses httpyac to run integration tests (files in api-docs/test/integration) against the local server."
+    cmds:
+      - httpyac send -e local -a --bail --timeout 120000 api-docs/test/integration/*.http
+
+  build-server:
+    desc: "Build the Go binary for http server testing"
+    summary: "Compiles the Go code into a binary for on premise deployments, or running a local server that connects to AWS resources"
+    deps: [prep]
+    cmds:
+      - go build -o {{.BUILD_DIR}}/server ./cmd/server
+
+  run-local:
+    desc: "Run IQNECT as a local http server"
+    summary: "Runs the Go binary locally for testing."
+    deps: [build-server]
+    cmds:
+      - ./{{.BUILD_DIR}}/server --local
+
+  create-rds-tunnel:
+    desc: "Create a tunnel to the RDS instance"
+    summary: "Creates a tunnel to the RDS instance for local testing."
+    cmds:
+      - |
+        bash -c 'aws ssm start-session --target $AWS_BASTION_INSTANCE_ID --document-name AWS-StartPortForwardingSessionToRemoteHost --parameters "{\"portNumber\": [ \"5432\" ], \"localPortNumber\": [ \"9998\" ], \"host\": [ \"${AWS_RDS_HOST}\" ] }"'
+
+  run-aws-local:
+    desc: "Run IQNECT locally, as a server that connects to AWS services"
+    summary: "Runs the Go binary locally for testing that connects to AWS services."
+    deps: [build-server]
+    cmds:
+      - ./{{.BUILD_DIR}}/server --aws
+
+  build:
+    desc: "Build the Go binary for Lambda"
+    summary: "Compiles the Go code into a binary suitable for the Lambda environment."
+    deps: [prep]
+    cmds:
+      - GOOS=linux GOARCH=arm64 go build -o {{.BUILD_DIR}}/bootstrap ./cmd/lambda
+
+  build-cli:
+    desc: "Build the cli binary"
+    summary: "Compiles the Go code for the CLI client."
+    deps: [prep]
+    cmds:
+      - go build -o {{.BUILD_DIR}}/cli ./cmd/cli
+
+  zip:
+    desc: "Zip the built binary"
+    summary: "Packages the compiled binary into a zip file for Lambda deployment."
+    deps: [build]
+    cmds:
+      - cd {{.BUILD_DIR}} && zip {{.ZIP_FILE}} bootstrap
+
+  upload:
+    desc: "Upload the zipped binary to the S3 bucket referenced by AWS_PROFILE"
+    summary: "Uploads the zipped binary to the S3 Bucket referenced in the .env file, by using the current AWS_PROFILE."
+    deps: [zip]
+    cmds:
+      - aws s3 cp {{.BUILD_DIR}}/{{.ZIP_FILE}} s3://{{.S3_BUCKET}}/{{.ZIP_FILE}} --sse
+
+  # PDF Processor Tasks
+
+  pdf-build:
+    desc: "Build PDF processor Docker image"
+    summary: "Builds the PDF processor Docker image with debugging support for local development."
+    cmds:
+      - docker build -f cmd/pdf/Dockerfile -t {{.PDF_IMAGE_NAME}} --build-arg ENABLE_DEBUG=false .
+
+  pdf-run:
+    desc: "Run PDF processor in development mode"
+    summary: "Runs the PDF processor container with config mounted and PostgreSQL access to host machine."
+    deps: [pdf-build]
+    cmds:
+      - docker stop {{.PDF_CONTAINER_NAME}} 2>/dev/null || true
+      - docker rm {{.PDF_CONTAINER_NAME}} 2>/dev/null || true
+      - |
+        docker run -d \
+          --name {{.PDF_CONTAINER_NAME}} \
+          -e LAMBDA_FORCE_LOCAL=true \
+          -e _HANDLER=true \
+          -v "$(pwd)/config:/var/task/config:ro" \
+          --net=host \
+          --entrypoint /usr/local/bin/aws-lambda-rie \
+          {{.PDF_IMAGE_NAME}} --runtime-interface-emulator-address 0.0.0.0:9000 ./pdf-processor
+      - echo "PDF processor running at http://localhost:9000/2015-03-31/functions/function/invocations"
+
+  pdf-debug:
+    desc: "Run PDF processor with debugger"
+    summary: "Runs the PDF processor with Delve debugger attached on port 40000."
+    deps: [pdf-build]
+    cmds:
+      - docker stop {{.PDF_CONTAINER_NAME}} 2>/dev/null || true
+      - docker rm {{.PDF_CONTAINER_NAME}} 2>/dev/null || true
+      - |
+         docker run -d \
+          --name {{.PDF_CONTAINER_NAME}} \
+          -e LAMBDA_FORCE_LOCAL=true \
+          --net=host \
+          --entrypoint /usr/local/bin/aws-lambda-rie \
+          {{.PDF_IMAGE_NAME}} --runtime-interface-emulator-address 0.0.0.0:9000 /var/task/dlv --listen=:40000 --headless=true --api-version=2 --accept-multiclient exec /var/task/pdf-processor
+      - echo "PDF processor with debugger running on 9000 and 40000"
+  pdf-stop:
+    desc: "Stop PDF processor container"
+    summary: "Stops and removes the PDF processor development container."
+    cmds:
+      - docker stop {{.PDF_CONTAINER_NAME}} 2>/dev/null || true
+      - docker rm {{.PDF_CONTAINER_NAME}} 2>/dev/null || true
+      - echo "PDF processor container stopped"
+
+  prepare-flyway-placeholders:
+    desc: "Generate Flyway placeholder configuration"
+    summary: "Generates flyway.conf with placeholder values derived from markdown prompts."
+    cmds:
+      - go run ./cmd/tools/flywayconfig
+
+  db-info:
+    desc: "View pending migrations"
+    summary: "Displays pending Flyway database migrations."
+    dir: migrations
+    deps: [prepare-flyway-placeholders]
+    cmds:
+      - flyway info
+
+  db-baseline:
+    desc: "Prepare for the first migration"
+    summary: "Prepares the database for the first Flyway migration by creating a baseline."
+    dir: migrations
+    deps: [prepare-flyway-placeholders]
+    cmds:
+      - flyway baseline
+
+  db-repair:
+    desc: "Repair the schema history of a database"
+    summary: "Fixes checksum issues in already completed migrations"
+    dir: migrations
+    deps: [prepare-flyway-placeholders]
+    cmds:
+      - flyway repair
+
+  db-migrate:
+    desc: "Migrate to the latest version"
+    summary: "Applies the latest Flyway migrations to the database."
+    dir: migrations
+    deps: [prepare-flyway-placeholders]
+    cmds:
+      - flyway migrate
+
+  db-clean:
+    desc: "Clean the database"
+    summary: |
+      WARNING: This will delete all data in the database configured in the .env file.
+
+      Cleans the database by removing all data, schemas, and tables managed by Flyway.
+    prompt: "WARNING: This will delete all data in the database. Do you want to continue?"
+    dir: migrations
+    deps: [prepare-flyway-placeholders]
+    cmds:
+      - flyway clean -cleanDisabled=false
+
+  generate-open-api:
+    desc: "Generate OpenAPI documentation"
+    summary: "Generates the OpenAPI documentation from Typespec."
+    dir: api-docs
+    env:
+      AWS_CREDENTIAL_ARN: "{{.AWS_API_GATEWAY_CREDENTIAL_ARN}}"
+    cmds:
+      - npm install
+      - npm run compile
+
+  update-aws-api-gateway:
+    desc: "Update the AWS API Gateway configuration"
+    summary: "Pushes the OpenAPI spec to the AWS API Gateway."
+    deps: [generate-open-api]
+    dir: api-docs
+    cmds:
+      - aws apigateway put-rest-api --rest-api-id $AWS_REST_API_ID --no-fail-on-warnings --body 'fileb://./viewers/openapi.yaml' --mode overwrite

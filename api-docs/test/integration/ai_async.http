@@ -1,0 +1,356 @@
+### 0. Query for all systems to get a system id
+GET {{apiUrl}}/systems
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+> {%
+    client.test("Get Systems - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    let systems = response.body.data;
+    // find the system with the allowed origin on `http://localhost:8080`
+    let system = systems.find(s => s.allowed_origins.includes("http://localhost:8080"));
+    client.global.set('systemId', system.id);
+    client.global.set('tenantId', system.tenant_id);
+%}
+
+### 1. Do an async analysis - should return immediately with async_task_id
+POST {{apiUrl}}/ai/analyze
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+Prefer: ai-async
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "15118",
+      "name": "Design Control Project Management",
+      "type": "Design Control Project Management",
+      "project_id": "10"
+    },
+    "text": "The SuperMeter Plus v1.2 is an advanced glucose monitoring device designed for diabetic patients. It features automatic coding, stores up to 500 test results with timestamps, and provides accurate readings within 5 seconds. The device includes a large LCD display for easy reading and USB connectivity for data transfer to healthcare management systems.",
+    "title": "SuperMeter Plus v1.2",
+    "modified_on": "2023-06-06T12:50:36.000Z",
+    "id": "1449",
+    "fieldValues": {
+      "createdAt": "2023-06-06T12:50:36.280",
+      "modifiedAt": "2023-06-06T12:50:36.280",
+      "status": "Unreleased"
+    }
+  },
+  "context": [],
+  "system_id": "{{systemId}}"
+}
+
+> {%
+    client.test("Async analysis - Status Code is 202", function () {
+        client.assert(response.status === 202, "Expected status 202, got " + response.status);
+    });
+    
+    client.test("Async analysis - Should return async_task_id", function () {
+        client.assert(response.body.async_task_id, "Expected async_task_id in response, got " + JSON.stringify(response.body));
+        client.global.set("first_async_analysis_id", response.body.async_task_id);
+    });
+    
+    client.test("Async analysis - Should NOT return metrics immediately", function () {
+        client.assert(!response.body.metrics, "Expected no metrics in immediate response, got " + JSON.stringify(response.body));
+    });
+%}
+
+### 2. Do another async analysis with the same payload - should get the same async_task_id
+POST {{apiUrl}}/ai/analyze
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+Prefer: ai-async
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "15118",
+      "name": "Design Control Project Management",
+      "type": "Design Control Project Management",
+      "project_id": "10"
+    },
+    "text": "The SuperMeter Plus v1.2 is an advanced glucose monitoring device designed for diabetic patients. It features automatic coding, stores up to 500 test results with timestamps, and provides accurate readings within 5 seconds. The device includes a large LCD display for easy reading and USB connectivity for data transfer to healthcare management systems.",
+    "title": "SuperMeter Plus v1.2",
+    "modified_on": "2023-06-06T12:50:36.000Z",
+    "id": "1449",
+    "fieldValues": {
+      "createdAt": "2023-06-06T12:50:36.280",
+      "modifiedAt": "2023-06-06T12:50:36.280",
+      "status": "Unreleased"
+    }
+  },
+  "context": [],
+  "system_id": "{{systemId}}"
+}
+
+> {%
+    client.test("Duplicate async analysis - Status Code is 202", function () {
+        client.assert(response.status === 202, "Expected status 202, got " + response.status);
+    });
+    
+    client.test("Duplicate async analysis - Should return same async_task_id", function () {
+        const firstAsyncId = client.global.get("first_async_analysis_id");
+        client.assert(response.body.async_task_id === firstAsyncId,
+            "Expected same async_task_id (" + firstAsyncId + "), got " + response.body.async_task_id);
+    });
+%}
+
+### 3. Check task status immediately (should be PENDING)
+GET {{apiUrl}}/ai/task/{{first_async_analysis_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+
+> {%
+    client.test("Get task status - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    
+    client.test("Get task status - Should be PENDING initially", function () {
+        client.assert(response.body.status === "PENDING" || response.body.status == "IN_PROGRESS", "Expected status PENDING or IN_PROGRESS, got " + response.body.status);
+    });
+    
+    client.test("Get task status - Should have task details", function () {
+        client.assert(response.body.id, "Expected task ID in response");
+        client.assert(response.body.request_id, "Expected request ID in response");
+        client.assert(response.body.created_on, "Expected created_on timestamp in response");
+    });
+    
+    client.test("Get task status - Should NOT have response data when pending", function () {
+        client.assert(!response.body.response, "Expected no response data when pending, got " + JSON.stringify(response.body.response));
+        client.assert(!response.body.resolved_on, "Expected no resolved_on when pending");
+    });
+%}
+
+### 4.1. Wait and poll for task completion (poll every 2 seconds for up to 30 seconds)
+< {%
+    const seconds = 2;
+    const now = new Date().getTime();
+    const waitUntil = now + seconds * 1000;
+    while (new Date().getTime() < waitUntil) {
+        // Wait 2 seconds
+    }
+%}
+GET {{apiUrl}}/ai/task/{{first_async_analysis_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+
+> {%
+    client.test("Poll 1 - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    
+    // Store status for next poll decision
+    client.global.set("task_status_poll1", response.body.status);
+    
+    if (response.body.status === "COMPLETED") {
+        client.global.set("task_completed", true);
+        client.test("Poll 1 - Task completed", function () {
+            client.assert(true, "Task completed on first poll");
+        });
+    }
+%}
+
+### 4.2 Poll 2 - after another 3 seconds (only if not completed)
+< {%
+    if (!client.global.get("task_completed")) {
+        const seconds = 3;
+        const now = new Date().getTime();
+        const waitUntil = now + seconds * 1000;
+        while (new Date().getTime() < waitUntil) {
+            // Wait 3 more seconds
+        }
+    }
+%}
+GET {{apiUrl}}/ai/task/{{first_async_analysis_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+
+> {%
+    if (!client.global.get("task_completed")) {
+        client.test("Poll 2 - Status Code is 200", function () {
+            client.assert(response.status === 200, "Expected status 200, got " + response.status);
+        });
+        
+        client.global.set("task_status_poll2", response.body.status);
+        
+        if (response.body.status === "COMPLETED") {
+            client.global.set("task_completed", true);
+            client.test("Poll 2 - Task completed", function () {
+                client.assert(true, "Task completed on second poll");
+            });
+        }
+    }
+%}
+
+### 4.3 Poll 3 - after another 5 seconds (only if not completed)
+
+< {%
+    if (!client.global.get("task_completed")) {
+        const seconds = 5;
+        const now = new Date().getTime();
+        const waitUntil = now + seconds * 1000;
+        while (new Date().getTime() < waitUntil) {
+            // Wait 5 more seconds
+        }
+    }
+%}
+
+GET {{apiUrl}}/ai/task/{{first_async_analysis_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+
+> {%
+    if (!client.global.get("task_completed")) {
+        client.test("Poll 3 - Status Code is 200", function () {
+            client.assert(response.status === 200, "Expected status 200, got " + response.status);
+        });
+        
+        client.global.set("task_status_poll3", response.body.status);
+        
+        if (response.body.status === "COMPLETED") {
+            client.global.set("task_completed", true);
+            client.test("Poll 3 - Task completed", function () {
+                client.assert(true, "Task completed on third poll");
+            });
+        }
+    }
+%}
+
+### 4.4 Poll 4 - final check after another 12 seconds (only if not completed)
+
+< {%
+    if (!client.global.get("task_completed")) {
+        const seconds = 12;
+        const now = new Date().getTime();
+        const waitUntil = now + seconds * 1000;
+        while (new Date().getTime() < waitUntil) {
+            // Wait 12 more seconds (total ~30 seconds)
+        }
+    }
+%}
+
+GET {{apiUrl}}/ai/task/{{first_async_analysis_id}}
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+
+> {%
+    client.test("Final poll - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    
+    client.global.set("final_task_status", response.body.status);
+    
+    if (response.body.status === "COMPLETED") {
+        client.global.set("task_completed", true);
+        client.test("Final poll - Task completed successfully", function () {
+            client.assert(true, "Task completed successfully");
+        });
+        
+        client.test("Final poll - Has response data when completed", function () {
+            client.assert(response.body.response, "Expected response data when completed");
+            client.assert(response.body.resolved_on, "Expected resolved_on timestamp when completed");
+        });
+        
+        // Store the completed response for verification
+        client.global.set("completed_task_response", JSON.stringify(response.body));
+        
+    } else {
+        client.test("Final poll - Task status", function () {
+            client.assert(["PENDING", "FAILED", "IN_PROGRESS"].includes(response.body.status),
+                "Expected final status to be " + ["PENDING", "FAILED", "IN_PROGRESS"] + response.body.status);
+        });
+    }
+%}
+
+### 5. Test error handling - try to get a non-existent task
+GET {{apiUrl}}/ai/task/00000000-0000-0000-0000-000000000000
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+
+> {%
+    client.test("Non-existent task - Status Code is 404", function () {
+        client.assert(response.status === 404, "Expected status 404 for non-existent task, got " + response.status);
+    });
+%}
+
+### 6. Test error handling - try to get a task with invalid ID format
+GET {{apiUrl}}/ai/task/invalid-uuid
+Accept: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+
+> {%
+    client.test("Invalid task ID - Status Code is 400", function () {
+        client.assert(response.status === 400, "Expected status 400 for invalid task ID, got " + response.status);
+    });
+%}
+
+### 7. Test synchronous request after async completion - should return cached result
+POST {{apiUrl}}/ai/analyze
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{token}}
+X-IQNECT-Tenant-ID: {{tenantId}}
+Origin: http://localhost:8080
+
+{
+  "resource": {
+    "resource_shape": {
+      "id": "15118",
+      "name": "Design Control Project Management",
+      "type": "Design Control Project Management",
+      "project_id": "10"
+    },
+    "text": "The SuperMeter Plus v1.2 is an advanced glucose monitoring device designed for diabetic patients. It features automatic coding, stores up to 500 test results with timestamps, and provides accurate readings within 5 seconds. The device includes a large LCD display for easy reading and USB connectivity for data transfer to healthcare management systems.",
+    "title": "SuperMeter Plus v1.2",
+    "modified_on": "2023-06-06T12:50:36.000Z",
+    "id": "1449",
+    "fieldValues": {
+      "createdAt": "2023-06-06T12:50:36.280",
+      "modifiedAt": "2023-06-06T12:50:36.280",
+      "status": "Unreleased"
+    }
+  },
+  "context": [],
+  "system_id": "{{systemId}}"
+}
+
+> {%
+    client.test("Sync after async - Status Code is 200", function () {
+        client.assert(response.status === 200, "Expected status 200, got " + response.status);
+    });
+    
+    if (client.global.get("task_completed")) {
+        client.test("Sync after async - Should return cached metrics", function () {
+            client.assert(response.body.metrics && response.body.metrics.length > 0, 
+                "Expected cached metrics in sync response after async completion, got " + JSON.stringify(response.body));
+        });
+        
+        client.test("Sync after async - Should NOT return async_task_id", function () {
+            client.assert(!response.body.async_task_id,
+                "Expected no async_task_id in sync response, got " + JSON.stringify(response.body));
+        });
+    }
+%}

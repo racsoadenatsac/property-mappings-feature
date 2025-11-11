@@ -1,0 +1,986 @@
+Project IQNECT {
+  database_type: 'PostgreSql'
+  Note: '''
+# IQNECT Database
+
+This document describes the schema for the entities stored by IQNECT, a system designed for managing tenants, users, systems, and AI-related data. The database is structured into four main schemas:
+
+## Schemas
+
+### `org`
+The `org` schema is used for managing organizational data, including tenants and their configurations. It contains the following tables:
+- **`tenant`**: Stores information about individual organizations using the IQNECT system.
+- **`tenant_sso_config`**: Contains SSO configuration details for tenants.
+- **`ai_prompt_template`**: Stores templates for AI prompts.
+
+### `auth`
+The `auth` schema handles user authentication and related activities. It includes the following tables:
+- **`redirect_state`**: Temporarily stores the state of redirect requests during the SSO process.
+- **`user`**: Contains information about users within the tenants.
+- **`vendable_jwt`**: Stores temporary JWTs used during the SSO process.
+- **`active_user`**: Stores each currently valid JWT that was issues to users. This is used to track active users, and can be used to invalidate JWTs.
+
+
+### `integration`
+The `integration` schema is used for managing system-related data, including the integration of software systems with IQNECT. It contains the following table:
+- **`system`**: Represents software solutions integrated with IQNECT.
+- **`system_allowed_origin`**: Stores the list of allowed origins for a system.
+- **`external_resource_shape`**: Maps IQNECT resource shapes to item types in external systems.
+- **`external_project`**: Maps external projects to IQNECT projects.
+
+### `analytics`
+The `analytics` schema focuses on storing and tracking AI-related data and analyses. It includes the following tables:
+- **`resource_snapshot`**: Stores snapshots of resources for analysis.
+- **`resource_analysis_metric`**: Contains metrics for resource analysis.
+- **`async_ai_task`**: Tracks asynchronous AI requests and their responses.
+
+
+### `audit`
+The `audit` schema stores audit information and historical logs of events within the platform:
+- **`ai_usage_audit`**: Tracks AI usage by tenants and users.
+- **`user_login_history`**: Logs user login activities.
+
+### `iqnect`
+The `iqnect` schema focuses on tables that unify and normalize data from different systems, and is system-wide.
+- **`resource_shape`**: Stores definitions of resource shapes.
+- **`project`**: Represents a project within the IQNECT system.
+
+  '''
+}
+
+Enum "analytics"."resource_analysis_metric_type" {
+  QUALITY [note: "Quality metric for the resource"]
+  DUPLICATE [note: "Duplicate metric for the resource"]
+  COVERAGE [note: "Coverage metric for the resource"]
+  OVERALL [note: "Overall metric for the resource"]
+}
+
+Table "analytics"."resource_snapshot" [headercolor: #011B4E] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each characteristic']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant']
+  "system_id" uuid [not null, ref: > "integration"."system"."id", note: 'Identifier of the system']
+  "system_resource_id" text [not null, note: 'An unique way to identify a resource within the system it is coming from']
+  "resource_hash" text [not null, note: 'MD5 hash of the resource, used to identify the resource at the specific point in time when the evaluation was done']
+  "external_resource_shape_id" uuid [not null ,ref: > "integration"."external_resource_shape"."id", note: 'Identifier of the external resource shape this resource belongs to']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the snapshot was created']
+  "latest" bool [not null, default: false, note: 'Specifies that this is the latest snapshot for this (system_id, system_resource_id) pair']
+
+  Indexes {
+    (system_id, system_resource_id, resource_hash) [type: btree, name: "resource_snapshot_unique_system_id_hash", note: "Ensures no duplicate combinations"]
+    (system_id, system_resource_id, latest) [type: btree, name: "resource_snapshot_system_id_system_resource_id_latest_uindex", note: "Only one latest value per resource"]
+    (tenant_id, external_resource_shape_id, system_id, system_resource_id) [type: btree, name: "resource_snapshot_identify_resource_index", note: "Index to identify a specific resource"]
+    (system_id, system_resource_id) [type: btree, name: "resource_snapshot_system_id_system_resource_id_index", note: "Common query index on system_id and system_resource_id"]
+    (tenant_id, external_resource_shape_id) [type: btree, name: "resource_snapshot_tenant_id_external_resource_shape_id_index", note: "Index to quickly find all snapshots for a specific resource shape in a tenant"]
+  }
+  Note: '''
+    Stores snapshots of resources for analysis, without actually storing the resource itself, which is stored in the external system.
+    Used to track changes in resources over time, and tie a resource to a specific point in time, and link to the analysis results.
+  '''
+}
+
+Table "analytics"."resource_analysis_metric" [headercolor: #011B4E] {
+  "resource_snapshot_id" uuid [pk, not null, ref: > "analytics"."resource_snapshot"."id", note: 'Identifier of the resource snapshot']
+  "type" analytics.resource_analysis_metric_type [pk, not null, note: 'Type of the metric']
+  "value" numeric [not null, note: 'Value of the metric']
+  "data" jsonb [note: 'Additional data for the metric']
+  "created_on" timestamptz [not null, default: `now()`, note: 'When this metric was logged in the system']
+
+  Indexes {
+    (resource_snapshot_id, created_on) [type: btree, name: "resource_analysis_metric_resource_snapshot_id_created_on_index", note: "Index on resource_snapshot_id and created_on"]
+    (resource_snapshot_id, type) [type: btree, name: "resource_analysis_metric_pkey", note: "Primary key on resource_snapshot_id and type"]
+  }
+  Note: '''
+    Stores metrics for resource analysis, such as quality, duplicate, and coverage metrics.
+  '''
+}
+
+Enum "analytics"."async_ai_task_status" {
+  PENDING [note: 'Task is queued or being processed']
+  COMPLETED [note: 'Task finished successfully']
+  FAILED [note: 'Task finished with an error']
+}
+
+Table "analytics"."async_ai_task" [headercolor: #011B4E] {
+  "id" uuid [pk, not null, default: `gen_random_uuid()`, note: 'Unique identifier for the async task']
+  "tenant_id" uuid [ref: > "org"."tenant"."id", note: 'Identifier of the tenant']
+  "request_id" text [not null, note: 'Request ID from the original request context']
+  "payload" jsonb [note: 'Original request payload stored for async processing']
+  "payload_hash" text [not null, note: 'Hash of the request payload to detect duplicate tasks, using md5']
+  "response" jsonb [note: 'JSON response from the AI provider when completed']
+  "error_detail" text [note: 'Error information captured when the task fails']
+  "model" text [not null, note: 'AI model used for the task (e.g., gpt-4, gpt-3.5-turbo)']
+  "provider" text [not null, note: 'AI provider name (e.g., OpenAI, Anthropic)']
+  "status" analytics.async_ai_task_status [not null, default: `PENDING`, note: 'Lifecycle status of the async task']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'When the async task was created']
+  "last_checked_on" timestamptz [note: 'When the task status was last checked']
+  "resolved_on" timestamptz [note: 'When the task finished processing (success or failure)']
+
+  Indexes {
+    (payload_hash) [unique, name: "async_ai_task_unique_payload_hash", note: "Ensures no duplicate payload hashes"]
+    (created_on) [type: btree, name: "idx_async_ai_task_pending", note: "Index for pending requests where status is PENDING"]
+    (request_id) [type: btree, name: "idx_async_ai_task_request_id", note: "Index for request lookup"]
+    (provider, model) [type: btree, name: "idx_async_ai_task_provider_model", note: "Index for provider and model filtering"]
+  }
+  Note: '''
+    Tracks asynchronous AI requests and their responses for batch processing and async operations.
+  '''
+}
+
+Enum "auth"."user_state" {
+  ENABLED [note: "The user account is enabled and the user is allowed to login"]
+  DISABLED [note: "The user account is disabled and the user is not allowed to login"]
+}
+
+Table "auth"."redirect_state" [headercolor: #DE65C3] {
+  "request_id" text [pk, not null, note: 'Identifier of the redirect request']
+  "tenant_id" uuid [not null, note: 'Identifier of the tenant this login request is for']
+  "system_id" uuid [not null, note: 'Identifier of the system this login request is for']
+  "redirect_url" text [not null, note: 'The URL to redirect the user to after authentication']
+  "verifier" text [not null, note: 'Verifier for the redirect request']
+  "temporary_jwt_id" text [not null, ref: > "auth".vendable_jwt.id, note: 'A reference to the jwt id that this redirect is associated with']
+  
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the redirect request was created']
+  
+  Note: '''
+    Temporary stores the state of a redirect request, as part of the SSO process.
+    This is used to store the state of a redirect request, so that the system can redirect the user back to the correct page after authentication.
+  '''
+}
+
+Table "auth"."user" [headercolor: #DE65C3] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each user, IQNECT maintained']
+  "tenant_id" uuid [not null, note: 'Identifier of the tenant to which the user belongs']
+  
+  "sso_id" text [not null, default: '', note: 'Identifier retrieved from the SSO config associated with the tenant. Defaults to empty string for users without SSO. Must be unique within the tenant when non-empty.']
+  "display_name" text [not null, note: 'Display name of the user. Usually a full name retrieved from the SSO provider']
+  "email" text [not null, note: 'Email address of the user. Must be unique within the tenant when sso_id is empty.']
+  "state" auth.user_state [not null, default: 'ENABLED', note: 'Current state of the user around its capability to login']
+  
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the user was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the user was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the tenant']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the tenant']
+  
+  "settings" jsonb [note: 'Any per user settings, like for view customization']
+
+  Indexes {
+    (tenant_id, email) [type: btree, name: "user_tenant_email_idx"]
+    (tenant_id, sso_id) [unique, name: "user_tenant_sso_id_idx", note: "Ensures sso_id is unique within each tenant"]
+  }
+  Note: '''
+    Contains information about users within the tenants.
+    Note that even system administrator user accounts also need to exist as user definitions.
+    Additionally, an `SYSTEM` user is created to represent the system itself.
+  '''
+}
+
+Table "auth"."vendable_jwt" [headercolor: #DE65C3] {
+  "id" text [pk, not null, note: 'Unique identifier for each JWT']
+  "jwt" text [note: 'The actual JSON Web Token']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Moment in time when the temporary JWT token was created']
+  "expires_on" timestamptz [note: 'Moment in time when the temporary JWT token is going to expire']
+  "user_id" uuid [ref: > "auth"."user"."id", note: 'The user this JWT token is associated with. This limits who can redeem this token']
+  
+  Note: '''
+    Stores temporary JWTs that can be used to retrieve the actual JWT.
+    Essentially, during the SSO process, the client is given a temporary id, and must exchange it for the actual JWT.
+    This is done to avoid putting full JWT in the address bar.
+  '''
+}
+
+Table "auth"."active_user" [headercolor: #DE65C3] {
+  "jwt_id" text [pk, not null, note: 'Identifier of the associated JWT']
+  "user_id" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the active user']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Moment in time when the user became active']
+  "expires_on" timestamptz [note: 'Moment in time when the JWT token associated with this active user is going to expire']
+
+  Note: '''
+    Stores each currently valid JWT that was issues to users. 
+    This is used to track active users, and can be used to invalidate JWTs.
+  '''
+}
+
+Table "auth"."oauth2_client" [headercolor: #DE65C3] {
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant to which the client belongs']
+  "id" text [pk, not null, note: 'Unique identifier for each OAuth2 client']
+  "name" text [not null, default: 'N/A', note: 'The name of the client']
+  "secret" text [not null, note: 'Secret for the OAuth2 client']
+  "system_id" uuid [ref: > "integration"."system"."id", note: 'Identifier of the system this client is associated with. Optional, as it may be unassociated with a system']
+  "domain" text [note: 'The Domain of the client, specifying where it can be used from']
+  "is_public" bool [default: false, note: 'If the client is public, see https://oauth.net/2/client-types/']
+  "user_id" uuid [note: 'The user as which the actions are preformed']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the client was created']
+  "created_by" uuid [not null, note: 'Identifier of the user who created the client']
+
+  Note: '''
+    Represents an OAuth2 client that can be used to authenticate with the system.
+    Used by external systems to authenticate with the IQNECT system.
+  '''
+}
+
+Table "auth"."oauth2_token" [headercolor: #DE65C3] {
+  "client_id" text [not null, ref: > "auth"."oauth2_client"."id", note: 'Identifier of the client that the token is associated with']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the token was created']
+  "expires_on" timestamptz [not null, note: 'Timestamp when the token expires']
+  "code" text [not null, note: 'Authorization code for the OAuth2 token']
+  "access" text [not null, note: 'Access token used to authenticate with the system']
+  "refresh" text [not null, note: 'Refresh token used to refresh the access token']
+  "data" jsonb [not null, note: 'The actual contents of the token']
+
+  Indexes {
+    access [type: btree, name: "oauth2_token_access_index", note: "Index on access token for quick retrieval"]
+  }
+}
+
+Table "auth"."authorized_action" [headercolor: #DE65C3] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each authorized action']
+  "tenant_id" text [not null, note: 'Identifier for which tenant this action belongs to. A wildcard (*) can be used to mark it as applying for all tenants']
+  "user_id" uuid [ref: > "auth"."user"."id", note: 'Identifier of the user that is authorized to perform the action, nullable if group-based']
+  "group_id" uuid [ref: > "org"."group"."id", note: 'Identifier of the group authorized to perform the action, nullable if user-based']
+  "action" text [not null, note: 'The action that the user or group is authorized to perform']
+  "entity_type" text [not null, note: 'The type of the entity that the user or group is authorized to perform the action on']
+  "entity_id" text [not null, note: 'The specific entity that the user or group is authorized to perform the action on']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the action was authorized']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who authorized the action']
+  "expires_on" timestamptz [note: 'Timestamp when the action authorization expires. Null if it never expires']
+
+  Indexes {
+    (tenant_id, user_id, group_id, entity_id, entity_type, action) [type: btree, name: "authorized_action_unique", note: "Unique index to ensure that the same action is not authorized multiple times for the same user or group on the same entity"]
+    group_id [type: btree, name: "idx_authorized_action_group_id", note: "Index on user_id to optimize queries for user permissions"]
+    user_id [type: btree, name: "idx_authorized_action_user_id", note: "Index on group_id to optimize queries for group permissions"]
+  }
+  
+  Note: '''
+    Represents an authorized action that a user or group can perform on a entity.
+    Used to track permissions and access control at both user and group levels.
+  '''
+}
+
+Enum "integration"."supported_system" {
+  "CODEBEAMER"
+  "IQNECT_FRONTEND"
+}
+
+Table "integration"."system" [headercolor: #A15CF5] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each system']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant to which the system belongs']
+  "name" text [not null, note: 'A way to identify the system within the tenant']
+
+  "software" integration.supported_system [not null, note: 'Software used by the system']
+  "software_version" text [not null, note: 'Version of the software']
+  "config" jsonb [not null, note: '''
+    Configuration for the system, specific to the type of the system.
+    ```ts
+    {
+    /**
+    * Threshold for search score
+    */
+    "search_score_threshold" = 0.5
+    }
+    ````
+    ''']
+
+  "credentials" jsonb [not null, note: 'Credentials for the system, specific to the type of the system']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the system was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the system was last modified']
+  "last_polled_on" timestamptz [note: 'Timestamp when the system was last polled']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the system']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the system']
+
+  Indexes {
+    (tenant_id, name) [type: btree, name: "system_tenant_id_name_pk", note: "Ensures system names are unique within a tenant"]
+  }
+  
+  Note: '''
+    Represents a software solution that is integrated with IQNECT.
+    Each system is associated with a tenant and has a unique identifier, and cannot be shared between tenants.
+  '''
+}
+
+Table "integration"."system_allowed_origin" [headercolor: #A15CF5] {
+  "system_id" uuid [pk, not null, ref: > "integration"."system"."id", note: 'Identifier of the system']
+  "origin" text [pk, unique, not null, note: 'Origin (the scheme, hostname and port) of the system, when accessing it via the browser']
+
+  Indexes {
+    (system_id, origin) [type: btree, name: "system_allowed_origin_pkey", note: 'Unique index to ensure that the same origin is not added multiple times for the same system']
+  }
+  
+  Note: 'Stores the list allowed origins that an system has'
+}
+
+Table "integration"."external_resource_shape" [headercolor: #A15CF5] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each external resource shape']
+  "system_id" uuid [not null, ref: > "integration"."system"."id", note: 'Identifier of the system']
+  "system_resource_shape_id" text [not null, note: 'External identifier for the how the resource shape is represented in the external system']
+  "resource_shape_id" uuid [ref: > "iqnect"."resource_shape"."id", note: 'Identifier of the IQNECT resources shape. May be null because it may be a system-specific shape']
+  "external_project_id" uuid [default: '1a9e1c1e-7a5e-4a7e-8b0e-15e50a5e905f', note: 'The project that this shape belongs to']
+ 
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: "Timestamp when the external resource shape was created"]
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: "Timestamp when the external resource shape was last modified"]
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: "Identifier of the user who created the external resource shape"]
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: "Identifier of the user who last modified the external resource shape"]
+
+  Note: '''
+    Maps IQNECT resource shapes to item types in external systems. 
+    This way, multiple external systems can use the same resource shape.
+    Note that this table is not yet used.
+  '''
+}
+
+Table "integration"."external_project" [headercolor: #A15CF5] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each external project']
+  "system_id" uuid [ref: > "integration"."system"."id", note: 'The system that the project belongs to']
+  "project_id" uuid [ref: > "iqnect"."project"."id", note: 'The project in the IQNECT system that this external project maps to']
+
+  "system_project_id" text [note: 'A unique identifier for the project in the external system']
+  
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the record was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the record was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the record']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the record']
+
+  Note: '''
+    Maps external projects to IQNECT projects, and stores a list of projects tracked in external systems
+  '''
+}
+
+Table "integration"."image_inference_cache" [headercolor: #A15CF5] {
+  "id" uuid [pk, not null, note: 'Unique identifier for the cache item']
+  "system_id" uuid [not null, ref: > "integration"."system"."id", note: 'Identifier of the system']
+  "data" text [not null, note: 'The stored inference for this image']
+  "hash" text [note: 'Details about how the image should be referenced if it appears again']
+  
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the record was created']
+
+  Indexes {
+    (hash, system_id) [type: btree, name: "idx_image_inference_cache_hash_system_id", note: "Index on hash and system_id for quick lookup"]
+  }
+  
+  Note: '''
+    Stores (caches) image inferences in the text encountered while analyzing/decomposing resources.
+  '''
+}
+
+Table "integration"."resource_data_cache" [headercolor: #A15CF5] {
+  "system_id" uuid [not null, ref: > "integration"."system"."id", note: 'The system ID of the resource.']
+  "external_resource_shape_id" uuid [not null, ref: > "integration"."external_resource_shape"."id", note: 'The external resource shape ID of the resource.']
+  "external_resource_id" text [not null, note: 'The external resource ID of the resource.']
+  "hash" text [not null, note: 'The hash of the resource data, used to fingerprint the resource.']
+  "data" jsonb [not null, note: 'The data of the resource. This is a JSONB column with a dump of the resource data.']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'The date and time the resource data cache was created.']
+
+  Indexes {
+    (system_id, external_resource_id) [type: btree, name: "resource_data_cache_pkey", note: 'Unique index to ensure that the same resource is not cached multiple times for the same system and external resource ID']
+  }
+  Note: '''
+    A cache of the resources sent for indexing for each system. This may be useful reindexing resources in the future.
+  '''
+}
+
+Table "integration"."external_resource_shape_mapping_rule" [headercolor: #A15CF5] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each mapping rule']
+  "resource_shape_id" uuid [not null, note: 'Identifier of the IQNECT resource shape']
+  "system_id" uuid [not null, note: 'Identifier of the system that the rule belongs to']
+  "priority" int4 [not null, note: 'Priority of the rule, higher priority rules are tested first']
+  "pattern" text [not null, note: 'The pattern to match the external resource shape in for this rule to match']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the mapping rule was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the mapping rule was last modified']
+  "created_by" uuid [not null, note: 'Identifier of the user who created the mapping rule']
+  "modified_by" uuid [not null, note: 'Identifier of the user who last modified the mapping rule']
+  "sys_period" tstzrange [not null, default: `tstzrange(CURRENT_TIMESTAMP, NULL::timestamp with time zone)`]
+  Note: 'Stores rules for mapping new external resource shapes to IQNECT resource shapes.'
+}
+
+Table "integration"."property_mapping" [headercolor: #A15CF5] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each property mapping']
+  "mapping_rule_id" uuid [not null, ref: > "integration"."external_resource_shape_mapping_rule"."id", note: 'Reference to the parent mapping rule']
+  "source_property_name" text [not null, note: 'Name of the property in the external system (e.g., "custom_field_123", "title")']
+  "target_property_name" text [not null, note: 'Name of the property in the IQNECT resource shape (maps to resource_shape_property.name)']
+  "transformation" jsonb [not null, default: `'{"type": "one_to_one"}'::jsonb`, note: 'JSON object defining the transformation rules. Supported types: "one_to_one", "uppercase", "lowercase", "value_map", "concatenate"']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the property mapping was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the property mapping was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the property mapping']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the property mapping']
+
+  Indexes {
+    (mapping_rule_id, source_property_name) [unique, name: "property_mapping_rule_source_unique", note: 'Ensures each source property can only be mapped once per rule']
+    mapping_rule_id [name: "idx_property_mapping_rule_id", note: 'Index for fast lookup by mapping rule']
+  }
+
+  Note: '''
+    Stores field-level mappings between external system properties and IQNECT resource shape properties.
+    Each mapping defines how a source property from an external system should be transformed and mapped to a target property.
+  '''
+}
+
+Enum "org"."ai_prompt_template_type" {
+  QUALITY [note: "Template for quality analysis prompts"]
+  COVERAGE [note: "Template for coverage analysis prompts"]
+  DECOMPOSITION [note: "A decomposition template"]
+  AUTOCOMPLETE [note: "Template for autocomplete prompts"]
+  EXPAND [note: "Template for expand prompts"]
+  DESCRIBE_IMAGES [note: "Template for describing images"]
+}
+
+Enum "org"."sso_config_state" {
+  SAML [note: "SAML-based SSO configuration"]
+  OIDC [note: "OpenID Connect (OIDC)-based SSO configuration"]
+}
+
+Enum "org"."tenant_sso_config_type" {
+  SAML [note: "SAML-based SSO configuration"]
+  OIDC [note: "OpenID Connect (OIDC)-based SSO configuration"]
+}
+
+Enum "org"."tenant_state" {
+  ACTIVE [note: "The tenant is active and can be used"]
+  INACTIVE [note: "The tenant is inactive and cannot be used"]
+}
+
+Table "org"."tenant" [headercolor: #1E69FD] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each tenant']
+  "name" text [unique, not null, note: 'Name of the tenant, unique within the system']
+  "logo" bytea [note: 'A small logo image to identify the tenant by. Usually a company logo']
+  "sso_email_domains" "text[]" [note: 'List of email domains for SSO that are part of this tenant']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the tenant was created']
+  "expires_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: '''Timestamp when the tenant\'s subscription expires''']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the tenant was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the tenant']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the tenant']
+
+  "state" org.tenant_state [not null, default: 'ACTIVE', note: 'Describes the current state of the tenant']
+
+  "auto_create_users" bool [not null, default: true, note: 'Indicates if user auto-provisioning is enabled for the tenant. True means that when a user logs in via SSO and does not exist in the users table, a new user account is automatically created. False means that users must be pre-created manually.']
+
+  Note: '''
+    Tenants represent individual organizations that use the IQNECT system.
+    Each tenant has an unique identifier, a name, and a logo, and must have at least a Single Sign-On (SSO) configuration.
+  '''
+}
+
+Table "org"."tenant_sso_config" [headercolor: #1E69FD] {
+  "tenant_id" uuid [unique, not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant']
+  "name" text [not null, note: 'An unique name inside the tenant for the configuration']
+  "config" jsonb [not null, note: 'Configuration for the SSO provider, specific to the type of the config. A JSON object that follows the SSO configuration schema']
+  "type" org.tenant_sso_config_type [not null, note: 'Type of the SSO configuration']
+  "state" org.sso_config_state [not null, default: 'ACTIVE', note: 'State of the SSO configuration']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the SAML configuration was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the SAML configuration was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the tenant']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the tenant']
+
+  Indexes {
+    // Where conditions are not supported by dbml, but note that this is only for the active configs
+    (tenant_id) [unique, name: "tenant_sso_config_active_idx", note: "Unique index to ensure only one active SSO config per tenant. Note that a where "]
+  }
+  
+  Note: '''
+    Stores the sso configuration for tenants, specific to the type of the configuration.
+    At any time, a tenant can have only one SSO configuration with the active state.
+  '''
+}
+
+Table "org"."ai_provider" [headercolor: #1E69FD] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each AI provider instance']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant this provider belongs to']
+  "name" text [not null, note: 'Human-readable name for this provider instance (e.g., "OpenAI Production", "Claude Dev")']
+  "description" text [note: 'Optional description of the provider instance']
+  "type" text [not null, note: 'Type of the AI provider (e.g., OpenAI, IQNECT)']
+  "config" jsonb [not null, note: 'Provider-specific configuration (API keys, endpoints, model settings, etc.)']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the provider was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the provider was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the provider']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the provider']
+
+  Indexes {
+    (tenant_id, name) [unique, name: "ai_provider_tenant_name_unique", note: "Provider names must be unique within a tenant"]
+  }
+  
+  Note: '''
+    Stores AI provider configurations. Each tenant can have multiple providers of different types,
+    but only one can be marked as default. The config field stores provider-specific settings
+    like API keys, model preferences, and endpoints.
+  '''
+}
+
+Table "org"."ai_prompt_template" [headercolor: #1E69FD] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each AI prompt template']
+  "tenant_id" uuid [note: 'Identifier of the tenant']
+  "ai_provider_id" uuid [ref: > "org"."ai_provider"."id", note: 'Identifier of the AI provider to use for this template. If null, uses the default provider for the system']
+ 
+  "type" org.ai_prompt_template_type [not null, note: 'Type of the prompt template, describing the context of the prompt']
+  "system_prompt" text [not null, note: 'System prompt text']
+  "model_config" jsonb [note: 'Optional provider-specific configuration to merge into the AI model request.']
+  "included_fields" text [note: 'Comma-separated list of fields to include in the prompt context, defaults to "*" for all fields']
+  "applies_to" jsonb [note: '''
+    The external resource shape that this template applies to.
+    ```typescript
+    {
+      /**
+      * Defines the resource shape this prompt applies to.
+      * Used by all template types.
+      *
+      * todo: Stored as text (for now), as it references a specific CB tracker
+      */
+      from: string;
+      /**
+      * Used by the DECOMPOSITION type to further specify that this prompt is used to
+      * decompose the "from" to a different resource shape.
+      *
+      * todo: Stored as text (for now), as it references a specific CB tracker
+      */
+      decomposeTo?: string;
+    }
+    ```
+    ''']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the template was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the template was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the tenant']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the tenant']
+
+  "sys_period" tstzrange [not null, default: `tstzrange(CURRENT_TIMESTAMP, NULL::timestamp with time zone)`, note: 'System period for the template, used for temporal queries']
+
+  Note: '''
+    Stores templates for AI prompts. Each template can be associated with a specific AI provider,
+    or if no provider is specified, the default provider for the tenant will be used.
+  '''
+}
+
+Table "org"."ai_snippet" [headercolor: #1E69FD] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each AI snippet']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant']
+  "name" text [not null, note: 'Name of the AI snippet']
+  "description" text [note: 'Description of the AI snippet']
+  "content" text [note: "The content of the AI snippet, to be used in AI prompts"]
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the AI snippet was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the AI snippet was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the AI snippet']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the AI snippet']
+
+  Note: '''
+    Stores AI snippets that can be used in AI prompts.
+    These snippets can be used to provide additional context or information to the AI model.
+  '''
+}
+
+Table "org"."group" [headercolor: #DE65C3] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each group']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant to which the group belongs']
+  "name" text [not null, note: 'Name of the group']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the group was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the group was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the group']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the group']
+
+  Indexes {
+    (tenant_id, name) [type: btree, name: "group_tenant_id_name_unique", note: 'Unique index to ensure that group names are unique within a tenant']
+  }
+
+  Note: '''
+    Represents a group within the IQNECT system.
+  '''
+}
+
+Table "org"."group_member" [headercolor: #DE65C3] {
+  "group_id" uuid [not null, ref: > "org"."group"."id", note: 'Identifier of the group']
+  "user_id" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user that is a member of the group']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the user was added to the group']
+
+  Indexes {
+    (group_id, user_id) [type: btree, name: "group_member_pkey", note: 'Unique index to ensure that a user can only be a member of a group once']
+  }
+  Note: '''
+    Represents a user that is a member of a group.
+  '''
+}
+
+Table "org"."vocabulary_term" [headercolor: #1E69FD] {
+  "id" uuid [pk, not null, note: 'The primary key for the vocabulary term.']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'The tenant ID of the vocabulary term.']
+  "term" text [not null, note: 'The term of the vocabulary term.']
+  "definition" text [not null, note: 'The definition of the vocabulary term.']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'The date and time the vocabulary term was created.']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'The date and time the vocabulary term was last modified.']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'The user who created the vocabulary term.']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'The user who last modified the vocabulary term.']
+
+  "sys_period" tstzrange [not null, default: `tstzrange(CURRENT_TIMESTAMP, NULL::timestamp with time zone)`]
+
+  Indexes {
+    (tenant_id, term) [type: btree, name: "unique_tenant_term"]
+  }
+  Note: '''
+    A table to store vocabulary terms for this tenant that can be used within the resources text.
+  '''
+}
+
+Table "audit"."user_login_history" [headercolor: #79AD51] {
+  "user_id" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user']
+  "login_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the user logged in']
+  "source_ip" inet [not null, note: 'Source IP address of the user']
+  "user_agent" text [not null, note: '''User agent string of the user\'s device''']
+  "request_id" text [note: 'The original request id that caused this login']
+
+  Indexes {
+    (user_id, login_on) [pk, type: btree, name: "user_login_history_pkey"]
+  }
+
+  Note: '''
+    Tracks user successful logins.
+    This table is used to audit login attempts and track user activity.
+  '''
+}
+
+Table "audit"."ai_usage_audit" [headercolor: #79AD51] {
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant']
+  "user_id" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user']
+  "system_id" uuid [not null, ref: > "integration"."system"."id", note: 'Identifier of the system']
+  "used_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the AI was used']
+  "prompt_tokens" int4 [not null, note: 'Number of prompt tokens used']
+  "response_tokens" int4 [not null, note: 'Number of response tokens used']
+  "cost" numeric [not null, note: 'Cost of the AI usage']
+  "duration" int4 [not null, note: 'Duration of the AI usage']
+  "llm_model" text [not null, note: 'Model used for the AI']
+  "llm_provider" text [not null, note: 'Provider of the AI model']
+
+  Note: '''
+    Tracks usage of AI by tenants and users.
+  '''
+}
+
+Table "audit"."feature_audit" [headercolor: #79AD51] {
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant that used the feature']
+  "user_id" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user that used the feature']
+  "system_id" uuid [not null, ref: > "integration"."system"."id", note: 'Identifier of the system where the feature was used']
+  "used_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'When was this feature usage logged']
+  "feature" text [not null, note: 'The name of the feature being used']
+  "data" jsonb [note: 'Additional payload of the feature usage, for analytics purposes']
+  "request_id" text [note: 'The original request id that caused this entry']
+
+  Note: '''
+    Stores history related to the usage of features within the system.
+    Note that there\'s not foreign keys in this table because we don\'t want to ever cascade delete or remove data.
+  '''
+}
+
+Table "history"."vocabulary_term" [headercolor: #79AD51] {
+  "id" uuid [not null, note: 'Unique identifier for each vocabulary term']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant to which the vocabulary term belongs']
+  "term" text [not null, note: 'The term of the vocabulary term']
+  "definition" text [not null, note: 'The definition of the vocabulary term']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the vocabulary term was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the vocabulary term was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the vocabulary term']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the vocabulary term']
+
+  "sys_period" tstzrange [not null, default: `tstzrange(CURRENT_TIMESTAMP, NULL::timestamp with time zone)`, note: 'System period for the vocabulary term, used for temporal queries']
+
+  Indexes {
+    (tenant_id, term) [type: btree, name: "vocabulary_term_tenant_id_term_unique", note: 'Unique index to ensure that the same term is not defined multiple times for the same tenant']
+    sys_period [type: gist, name: "vocabulary_term_sys_period_idx"]
+  }
+
+  Note: '''
+    Stores historical vocabulary terms for tenants, allowing tracking of changes over time.
+    This table is used to keep a history of vocabulary terms and their definitions.
+  '''
+}
+
+Table "history"."resource_shape" [headercolor: #79AD51] {
+  "id" uuid [not null, note: 'Unique identifier for each resource shape']
+  "name" text [not null, note: 'The name of the resource shape']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant']
+  "parent_resource_shape_id" uuid [note: 'Value of the parent shape']
+  "title"        text   [not null, default: '', note: 'Short summary for the resource shape']
+  "description"  text   [not null, default: '', note: 'Longer description (rich-text allowed)']
+
+  "writing_rules" text [not null, default: '', note: 'Authoring / style rules that are INHERITED along the parent chain.']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the resource shape was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the resource shape was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the resource shape']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the resource shape']
+
+  "sys_period" tstzrange [not null, default: `tstzrange(CURRENT_TIMESTAMP, NULL::timestamp with time zone)`, note: 'System period for the resource shape, used for temporal queries']
+
+  Indexes {
+    sys_period [type: gist, name: "resource_shape_sys_period_idx", note: 'Index on the system period for temporal queries']
+  }
+}
+
+Table "history"."external_resource_shape_mapping_rule" [headercolor: #79AD51] {
+  "id" uuid [not null, note: 'Unique identifier for each external resource shape mapping rule']
+  "resource_shape_id" uuid [not null, ref: > "iqnect"."resource_shape"."id", note: 'Identifier of the resource shape']
+  "system_id" uuid [not null, ref: > "integration"."system"."id", note: 'Identifier of the system that the rule belongs to']
+
+  "priority" int4 [not null, note: 'Priority of the rule, higher priority rules are tested first']
+  "pattern" text [not null, note: 'The pattern to match the external resource shape in for this rule to match']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the rule was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the rule was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the rule']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the rule']
+
+  "sys_period" tstzrange [not null, default: `tstzrange(CURRENT_TIMESTAMP, NULL::timestamp with time zone)`, note: 'System period for the rule, used for temporal queries']
+
+  Indexes {
+    sys_period [type: gist, name: "external_resource_shape_mapping_rule_sys_period_idx"]
+  }
+
+  Note: '''
+    Stores historical mapping rules for external resource shapes to IQNECT resource shapes.
+    This table allows tracking of changes to mapping rules over time.
+  '''
+}
+
+Table "history"."ai_prompt_template" [headercolor: #79AD51] {
+  "id" uuid [not null, note: 'Unique identifier for each AI prompt template']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: 'Identifier of the tenant']
+  "type" org.ai_prompt_template_type [not null, note: 'Type of the AI prompt template']
+  "system_prompt" text [not null, note: 'The system prompt for the AI prompt template. The system prompt may reference AI snippets.']
+  "model" text [note: 'The model to use for this prompt template, if applicable. If not specified, the default model will be used.']
+  "model_config" jsonb [note: 'Optional provider-specific configuration to merge into the AI model request.']
+  "included_fields" text [note: 'Comma-separated list of fields to include in the prompt context, defaults to "*"" for all fields']
+  "applies_to" jsonb [note: 'The contexts in which the AI prompt template applies']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the AI prompt template was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the AI prompt template was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the AI prompt template']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the AI prompt template']
+
+  "sys_period" tstzrange [not null, default: `tstzrange(CURRENT_TIMESTAMP, NULL::timestamp with time zone)`, note: 'System period for the AI prompt template, used for temporal queries']
+
+  Indexes {
+    sys_period [type: gist, name: "ai_prompt_template_sys_period_idx", note: 'Index on the system period for temporal queries']
+  }
+
+  Note: '''
+    Stores historical AI prompt templates for tenants, allowing tracking of changes over time.
+    This table is used to keep a history of AI prompt templates and their definitions.
+  '''
+}
+
+Table "iqnect"."flyway_schema_history" [headercolor: #E4A62E] {
+  "installed_rank" integer [pk, not null, note: "Primary key"]
+  "version" varchar(50) [note: "Version of the migration"]
+  "description" varchar(200) [not null, note: "Description of the migration"]
+  "type" varchar(20) [not null, note: "Type of migration"]
+  "script" varchar(1000) [not null, note: "Script name"]
+  "checksum" integer [note: "Checksum of the migration"]
+  "installed_by" varchar(100) [not null, note: "User who installed the migration"]
+  "installed_on" timestamptz [not null, default: "CURRENT_TIMESTAMP", note: "Timestamp when installed"]
+  "execution_time" integer [not null, note: "Execution time of the migration"]
+  "success" boolean [not null, note: "Whether the migration was successful"]
+
+  Indexes {
+    success [type: btree, name: "flyway_schema_history_s_idx", note: "Index on success column"]
+  }
+
+  Note: '''
+    Flyway schema history table for tracking database migrations.
+    Note that this schema is managed flyway and should not be changed
+  '''
+}
+
+Table "iqnect"."resource_shape" [headercolor: #E4A62E] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each resource shape within IQNECT']
+  "tenant_id" uuid [not null, ref: > "org"."tenant"."id", note: "Identifier of the tenant"]
+  "name" text [not null, note: 'The name of the resource shape']
+  "parent_resource_shape_id" uuid [note: 'Optional parent shape that this shape inherits from. Must belong to the same tenant or be a system shape']
+
+  "title"        text   [not null, default: '', note: 'Short summary for the resource shape']
+  "description"  text   [not null, default: '', note: 'Longer description (rich-text allowed)']
+
+  "writing_rules" text [not null, default: '', note: 'Authoring / style rules that are INHERITED along the parent chain.']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: "Timestamp when the resource shape was created"]
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: "Timestamp when the resource shape was last modified"]
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: "Identifier of the user who created the resource shape"]
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: "Identifier of the user who last modified the resource shape"]
+
+  "sys_period" tstzrange [not null, default: `tstzrange(CURRENT_TIMESTAMP, NULL::timestamp with time zone)`]
+
+  Indexes {
+    (tenant_id, name) [type: btree, name: "unique_name", note: "Unique constraint on tenant_id and name"]
+  }
+
+  Note: '''
+    Stores definitions resource shapes (types of resources from the OSLC spec), which describe the attributes and constraints of resources.
+    Note that this table is not yet used.
+  '''
+}
+
+Enum "iqnect"."property_occurs" {
+  ExactlyOne  [note: 'oslc:Exactly-one   — required & single-valued']
+  OneOrMany   [note: 'oslc:One-or-many   — required & multi-valued']
+  ZeroOrMany  [note: 'oslc:Zero-or-many  — optional & multi-valued']
+  ZeroOrOne   [note: 'oslc:Zero-or-one   — optional & single-valued']
+}
+
+Table "iqnect"."resource_shape_property" [headercolor:#6FA8DC] {
+
+  "resource_shape_id"     uuid   [pk, not null, ref: > "iqnect"."resource_shape"."id", note: 'parent shape (FK)']
+
+  "name"                  text   [pk, not null, note: 'Maps to `oslc:name`: local (short) name of the property']
+  "property_definition"   text   [not null, note: 'Maps to `oslc:propertyDefinition`: full URI of the RDF predicate']
+  "title"                 text   [default:'', note: 'Maps to `dcterms:title`: human-readable summary']
+  "description"           text   [default:'', note: 'Maps to `dcterms:description`: rich-text description']
+
+  "occurs"                iqnect.property_occurs [not null, note: 'Maps to `oslc:occurs`: cardinality of the property']
+  "value_type"            text   [note: 'Maps to `oslc:valueType`: literal/resource value type']
+  "read_only"             bool   [not null, default:false, note: 'Maps to `oslc:readOnly`: true→read-only']
+  "hidden"                bool   [not null, default:false, note: 'Maps to `oslc:hidden`: UI hint to hide']
+  "max_size"              int4   [note: 'Maps to `oslc:maxSize`: char limit for STRING']
+  "allowed_values"        jsonb  [note: 'Maps to `oslc:allowedValue(s)`: JSON array of allowed literals/resources']
+  "default_value"         jsonb  [note: 'Maps to `oslc:defaultValue`: default literal/resource (JSON)']
+  "target_value_shape_id" uuid   [ref: > "iqnect"."resource_shape"."id", note: 'Maps to `oslc:valueShape`: referenced shape of object values']
+
+  "created_on"            timestamptz [not null, default:`CURRENT_TIMESTAMP`]
+  "modified_on"           timestamptz [not null, default:`CURRENT_TIMESTAMP`]
+  "created_by"            uuid        [not null, ref: > "auth"."user"."id"]
+  "modified_by"           uuid        [not null, ref: > "auth"."user"."id"]
+
+  Note: '''
+    OSLC Property constraints declared directly on a ResourceShape.
+    Multi-valued facets (allowedValue, range, defaultValue) are kept in JSONB.
+  '''
+}
+
+
+Table "iqnect"."project" [headercolor: #E4A62E] {
+  "id" uuid [pk, not null, note: 'Unique identifier for each project']
+  "name" text [not null, note: 'The name of the project']
+  "tenant_id" uuid [ref: > "org"."tenant"."id", note: 'Identifier of the record']
+
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the record was created']
+  "modified_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the record was last modified']
+  "created_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who created the record']
+  "modified_by" uuid [not null, ref: > "auth"."user"."id", note: 'Identifier of the user who last modified the record']
+
+  Indexes {
+    (tenant_id, name) [type: btree, name: "project_tenant_name_unique"]
+  }
+
+  Note: '''
+    Represents a project within the IQNECT system.
+    An IQNECT project is an umbrella for multiple external projects, that each represent a project in an external system.
+  '''
+}
+
+Table "auth"."user_analysis_dashboard_resource_shape" [headercolor: #DE65C3] {
+  "id" uuid [pk, not null, note: 'Unique identifier for the user-resource-shape subscription']
+  "user_id" uuid [not null, ref: > "auth"."user"."id", note: 'Reference to the user who subscribed to the resource shape']
+  "project_id" uuid [not null, ref: > "iqnect"."project"."id", note: 'Reference to the project containing the resource shape']
+  "external_resource_shape_id" uuid [not null, ref: > "integration"."external_resource_shape"."id", note: 'Reference to the external resource shape the user subscribed to']
+  "created_on" timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Timestamp when the subscription was created']
+
+  Indexes {
+    (user_id, project_id, external_resource_shape_id) [unique, name: "user_analysis_dashboard_resource_shape_unique"]
+    user_id [name: "idx_user_analysis_dashboard_resource_shape_user_id"]
+    project_id [name: "idx_user_analysis_dashboard_resource_shape_project_id"]
+    external_resource_shape_id [name: "idx_user_analysis_dashboard_resource_shape_ers_id"]
+    (user_id, project_id) [name: "idx_user_analysis_dashboard_resource_shape_user_project"]
+  }
+
+  Note: '''
+    Stores which external resource shapes users have subscribed to for their analysis dashboard within specific projects.
+    Projects can be derived using DISTINCT project_id.
+    Simple create/delete operations only - no updates needed. Users manage their own subscriptions.
+  '''
+}
+
+// Table groups for better organization of the schema
+TableGroup "Organizational Management" {
+    "org"."tenant"
+    "org"."tenant_sso_config"
+    "org"."group"
+    "org"."group_member"
+    "org"."vocabulary_term"
+}
+
+TableGroup "Authentication and Authorization" {
+    "auth"."user"
+    "auth"."user_analysis_dashboard_resource_shape"
+    "auth"."redirect_state"
+    "auth"."vendable_jwt"
+    "auth"."active_user"
+    "auth"."oauth2_client"
+    "auth"."oauth2_token"
+    "auth"."authorized_action"
+}
+
+TableGroup "Integration" {
+    "integration"."system"
+    "integration"."system_allowed_origin"
+    "integration"."external_resource_shape"
+    "integration"."external_project"
+    "integration"."image_inference_cache"
+    "integration"."external_resource_shape_mapping_rule"
+    "integration"."property_mapping"
+    "integration"."resource_data_cache"
+}
+
+TableGroup "Analytics" {
+    "analytics"."resource_snapshot"
+    "analytics"."resource_analysis_metric"
+    "analytics"."async_ai_task"
+}
+
+TableGroup "Audit Logs" {
+    "audit"."user_login_history"
+    "audit"."feature_audit"
+    "audit"."ai_usage_audit"
+}
+
+TableGroup "IQNECT Unified Data" {
+    "iqnect"."resource_shape"
+    "iqnect"."project"
+    "iqnect"."flyway_schema_history"
+}
+
+TableGroup "AI Prompt Data" {
+    "org"."ai_provider"
+    "org"."ai_prompt_template"
+    "org"."ai_snippet"
+}
+
+TableGroup "History" {
+    "history"."vocabulary_term"
+    "history"."resource_shape"
+    "history"."external_resource_shape_mapping_rule"
+    "history"."ai_prompt_template"
+}
+
+Ref "oauth2_client_created_by_fkey":"auth"."user"."id" < "auth"."oauth2_client"."created_by"
+
+
+Ref "oauth2_client_user_id_fkey":"auth"."user"."id" < "auth"."oauth2_client"."user_id" [delete: cascade]
+
+
+Ref "redirect_state_system_id_fkey":"integration"."system"."id" < "auth"."redirect_state"."system_id"
+
+
+Ref "redirect_state_tenant_id_fkey":"org"."tenant"."id" < "auth"."redirect_state"."tenant_id"
+
+Ref "user_tenant_id_fkey":"org"."tenant"."id" < "auth"."user"."tenant_id"
+
+Ref "external_resource_shape_external_project_id_fkey":"integration"."external_project"."id" < "integration"."external_resource_shape"."external_project_id" [delete: set default]
+
+Ref "external_resource_shape_mapping_rule_created_by_fkey":"auth"."user"."id" < "integration"."external_resource_shape_mapping_rule"."created_by"
+
+Ref "external_resource_shape_mapping_rule_modified_by_fkey":"auth"."user"."id" < "integration"."external_resource_shape_mapping_rule"."modified_by"
+
+Ref "external_resource_shape_mapping_rule_resource_shape_id_fkey":"iqnect"."resource_shape"."id" < "integration"."external_resource_shape_mapping_rule"."resource_shape_id"
+
+Ref "external_resource_shape_mapping_rule_system_id_fkey":"integration"."system"."id" < "integration"."external_resource_shape_mapping_rule"."system_id"
+
+Ref "ai_prompt_template_tenant_id_fkey":"org"."tenant"."id" < "org"."ai_prompt_template"."tenant_id"
+
+Ref "resource_shape_parent_fkey":"iqnect"."resource_shape"."id" < "iqnect"."resource_shape"."parent_resource_shape_id" [delete: set null]
